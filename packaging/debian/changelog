@@ -1,3 +1,11 @@
+bewaking (0.5.15-1) unstable; urgency=medium
+
+  * Pin the jointhefreeworld channel at its v2.0.2 revision, which
+    carries guile-dokgen 0.23.2 and the rest of the collection at
+    the same commit.
+
+ -- Josep Bigorra <jjbigorra@gmail.com>  Sun, 29 Nov 2026 21:10:00 +0100
+
 bewaking (0.5.14-1) unstable; urgency=medium
 
   * Pin the channel that carries guile-dokgen 0.12.0: every definition in the
