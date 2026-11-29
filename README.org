@@ -4,8 +4,7 @@
 #+options: toc:nil
 #+language: en
 
-[[https://jointhefreeworld.org/ggg/dist/bewaking.svg]] [[https://jointhefreeworld.org/ggg/dist/scheme-guile.svg]] [[https://jointhefreeworld.org/ggg/dist/gnu-guix.svg]]
-[[https://jointhefreeworld.org/ggg/dist/license-mit.svg]]
+[[./badges/bewaking.svg]] [[./badges/scheme-guile.svg]] [[./badges/gnu-guix.svg]] [[./badges/license-mit.svg]]
 
 #+attr_html: :width 160 :alt Bewaking logo
 [[file:logo.svg]]
