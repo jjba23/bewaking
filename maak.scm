@@ -479,11 +479,31 @@ over general advice, and the narrowest rule here wins over the broadest.
 ;; references without renaming the file would leave a link to nothing.
 (define version-paths '())
 
+;; A file that records the version and has to be regenerated rather than
+;; written -- a lock file naming the package's own version -- is refreshed by
+;; this command once the copies are written.  `()' where there is none.
+(define version-refresh '())
+
+;; The library's own helpers, bound under names of this block's making: a
+;; repository is free to name a task `run' or `git', and such a task would
+;; otherwise be what this ritual called.
+(define release-run (@ (maak maak) run))
+(define release-capture (@ (maak maak) capture))
+(define release-read (@ (maak maak) read-file))
+(define release-write (@ (maak maak) write-file))
+(define release-move (@ (maak maak) mv))
+(define release-git (@ (maak maak) git))
+(define release-git-output (@ (maak maak) git-output))
+(define release-git-tags (@ (maak maak) git-tags))
+(define release-git-tag (@ (maak maak) git-tag))
+(define release-git-describe-tag (@ (maak maak) git-describe-tag))
+(define release-git-dirty? (@ (maak maak) git-dirty?))
+
 ;; ---- Reading and writing the version --------------------------------------
 
 (define (release-text file)
   "Return the whole of FILE, or #f when the checkout does not keep it."
-  (and file (file-exists? file) (read-file file)))
+  (and file (file-exists? file) (release-read file)))
 
 (define (release-match pattern text)
   "Return the version PATTERN finds in TEXT, or #f."
@@ -506,7 +526,7 @@ over general advice, and the narrowest rule here wins over the broadest.
 The version source answers, and a repository that keeps none is released as
 the newest tag says."
   (or (release-match version-source-pattern (release-text version-source))
-      (let ((tag (git-describe-tag)))
+      (let ((tag (release-git-describe-tag)))
         (if (and tag (not (string=? tag "")))
             (let ((bare (if (string-prefix? "v" tag)
                             (substring tag 1)
@@ -553,7 +573,7 @@ the newest tag says."
                                 (substring name 0 start)
                                 version
                                 (substring name end))))
-                (mv (~ "~a/~a" dir name) (~ "~a/~a" dir target))
+                (release-move (~ "~a/~a" dir name) (~ "~a/~a" dir target))
                 (loop (cdr names)
                       (cons (cons (~ "~a/~a" dir name) (~ "~a/~a" dir target))
                             renamed)))
@@ -572,7 +592,7 @@ directory either, and a checkout is allowed to be a source tarball."
                (prefix (cdr place))
                (names (if (file-exists? dir)
                           (string-split
-                           (string-trim-both (capture (~ "ls -1 ~a" dir)))
+                           (string-trim-both (release-capture (~ "ls -1 ~a" dir)))
                            #\newline)
                           '())))
           (loop (cdr places)
@@ -589,7 +609,7 @@ directory either, and a checkout is allowed to be a source tarball."
                (prefix (cdr place))
                (names (if (file-exists? dir)
                           (string-split
-                           (string-trim-both (capture (~ "ls -1 ~a" dir)))
+                           (string-trim-both (release-capture (~ "ls -1 ~a" dir)))
                            #\newline)
                           '())))
           (loop (cdr places)
@@ -624,10 +644,15 @@ directory either, and a checkout is allowed to be a source tarball."
                 (if (string=? text rewritten)
                     (loop (cdr sites) changed)
                     (begin
-                      (write-file file rewritten)
+                      (release-write file rewritten)
                       (loop (cdr sites) (cons file changed))))))))))
 
 ;; ---- The words a release carries ------------------------------------------
+
+(define (release-refresh!)
+  "Regenerate the files that record the version rather than carry a copy."
+  (unless (null? version-refresh)
+    (release-run version-refresh #:verbose? #t)))
 
 (define (release-indent text)
   "Return TEXT as the body of an Org bullet, its later lines indented."
@@ -636,40 +661,60 @@ directory either, and a checkout is allowed to be a source tarball."
      (cons (car lines) (map (lambda (line) (~ "  ~a" line)) (cdr lines)))
      "\n")))
 
-(define (release-day) (string-trim-both (capture "date +%Y-%m-%d")))
+(define (release-day) (string-trim-both (release-capture "date +%Y-%m-%d")))
 
-(define (release-stamp) (string-trim-both (capture "date -R")))
+(define (release-stamp) (string-trim-both (release-capture "date -R")))
 
 (define (release-maintainer)
   "Return the name and address a changelog entry is signed with."
   (~ "~a <~a>"
-     (string-trim-both (git-output (list "config" "user.name")))
-     (string-trim-both (git-output (list "config" "user.email")))))
+     (string-trim-both (release-git-output (list "config" "user.name")))
+     (string-trim-both (release-git-output (list "config" "user.email")))))
+
+(define (release-changelog-heading text)
+  "Return the match of the first release heading in TEXT, or #f.
+
+A release heading is `** v1.2.3' -- the level this file says its releases are
+written at, and a version that may carry the `v' the file gives it.  It is
+found by walking the matches rather than by anchoring with `^', which this
+regexp engine reads as the start of the whole string rather than of a line."
+  (let ((pattern (~ "~a(v?)([0-9]+\\.[0-9]+\\.[0-9]+)"
+                    (regexp-quote (string-append changelog-level " ")))))
+    (let loop ((offset 0))
+      (let ((found (string-match pattern text offset)))
+        (cond ((not found) #f)
+              ((or (= (match:start found) 0)
+                   (char=? (string-ref text (1- (match:start found))) #\newline))
+               found)
+              (else (loop (+ 1 (match:start found)))))))))
 
 (define (release-changelog! version notes)
-  "Write the entry for VERSION into the changelog, at the top of the releases.
+  "Write the entry for VERSION into the changelog, where the releases begin.
 
 Returns the file when it changed, and #f when the repository keeps no notes or
 the entry was already there."
-  (let* ((text (release-text changelog-file))
-         (heading (~ "~a ~a" changelog-level version)))
+  (let ((text (release-text changelog-file)))
     (if (not text)
         #f
-        (if (string-contains text heading)
-            #f
-            (let* ((notes-level (~ "~a*" changelog-level))
-                   (first (string-match (string-append "^" (regexp-quote changelog-level)
-                                                       " (v?[0-9]+\\.[0-9]+\\.[0-9]+)")
-                                        text))
-                   (entry (~ "~a ~a (~a)\n\n~a Changed\n\n- ~a\n\n"
-                             changelog-level version (release-day)
-                             notes-level (release-indent notes)))
-                   (head (if first
-                             (substring text 0 (match:start first))
-                             text))
-                   (tail (if first (substring text (match:start first)) "")))
-              (write-file changelog-file (~ "~a~a~a" head entry tail))
-              changelog-file)))))
+        (let* ((heading (release-changelog-heading text))
+               (prefix (if heading (match:substring heading 1) ""))
+               (wanted (~ "~a ~a~a" changelog-level prefix version))
+               (entry (~ "~a ~a~a (~a)\n\n~a* Changed\n\n- ~a\n\n"
+                         changelog-level prefix version (release-day)
+                         changelog-level (release-indent notes))))
+          (if (string-contains text wanted)
+              #f
+              (if heading
+                  (begin
+                    (release-write changelog-file
+                                   (~ "~a~a~a"
+                                      (substring text 0 (match:start heading))
+                                      entry
+                                      (substring text (match:start heading))))
+                    changelog-file)
+                  (task-error "release: ~a has no release heading this task can find"
+                              #:args (list changelog-file)
+                              #:hint "Write one as (** v0.0.1 (2026-01-01)).")))))))
 
 (define (release-debian! version notes)
   "Write the Debian changelog entry for VERSION, signed and dated today."
@@ -679,7 +724,7 @@ the entry was already there."
                 (entry (~ "~a (~a-1) unstable; urgency=medium\n\n  * ~a\n\n -- ~a  ~a\n\n"
                           package version (release-indent notes)
                           (release-maintainer) (release-stamp))))
-           (write-file debian-changelog-file (~ "~a~a" entry text))
+           (release-write debian-changelog-file (~ "~a~a" entry text))
            debian-changelog-file))))
 
 (define (release-spec! version notes)
@@ -687,14 +732,14 @@ the entry was already there."
   (let ((text (release-text spec-file))
         ;; The recipe's dates are read in the C locale whatever the machine
         ;; says, so `rpm -q --changelog' reads the same everywhere.
-        (stamp (string-trim-both (capture "LC_ALL=C date +'%a %b %d %Y'"))))
+        (stamp (string-trim-both (release-capture "LC_ALL=C date +'%a %b %d %Y'"))))
     (and text (string-contains text "%changelog")
          (let* ((at (+ (string-contains text "%changelog")
                        (string-length "%changelog")))
                 (entry (~ "\n* ~a ~a - ~a\n- ~a"
                           stamp (release-maintainer) version
                           (release-indent notes))))
-           (write-file spec-file (~ "~a~a~a"
+           (release-write spec-file (~ "~a~a~a"
                                     (substring text 0 at)
                                     entry
                                     (substring text at)))
@@ -708,46 +753,56 @@ the entry was already there."
           (else notes))))
 
 (define (release-body version notes)
-  "Return the body the release is published with."
-  (~ "## Changed\n\n- ~a\n\n## Notes\n\n~a ~a: the notes are the changelog's, and the tag is on the commit that wrote them.\n"
-     (release-indent notes) package-name version))
+  "Return the body the release is published with.
+
+A repository that keeps no notes file has none to point at, so the sentence
+says what that checkout does instead of describing one it does not have."
+  (~ "## Changed\n\n- ~a\n\n## Notes\n\n~a ~a: ~a\n"
+     (release-indent notes) package-name version
+     (if changelog-file
+         "the notes are the changelog's, and the tag is on the commit that wrote them."
+         "no tracked file carries the version, so the tag is the version and this release is its record.")))
 
 ;; ---- The gate, the commit, the tag, the push, the release -----------------
 
 (define (release-gate!)
   "Run every task the release has to pass, in the order they are named."
-  (for-each (lambda (task) (run (list "maak" task) #:verbose? #t))
+  (for-each (lambda (task) (release-run (list "maak" task) #:verbose? #t))
             release-gate))
 
 (define (release-commit! version notes)
-  "Commit the release VERSION, and return what was committed."
+  "Commit the release VERSION, and return what was committed.
+
+A repository whose version lives in the tag has nothing to write into the tree,
+and the release commit is still the record the tag points at, so it is allowed
+to be empty."
   (let ((message (~ "chore: Release v~a\n\nWrite ~a into the files that carry the version, and the notes\nthat say what the release is.\n\n~a"
                     version version notes)))
-    (git (list "commit" "--all" "-m" message) #:verbose? #t)
+    (release-git (list "commit" "--allow-empty" "--all" "-m" message) #:verbose? #t)
     message))
 
 (define (release-tag! version)
   "Tag the release commit, and return the tag."
   (let ((tag (~ "v~a" version)))
-    (if (member tag (git-tags))
+    (if (member tag (release-git-tags))
         (task-error "release: ~a is already a tag; bump the version first"
                     #:args (list tag)
                     #:hint "Write the next version into the version source.")
         (begin
-          (git-tag tag #:message (~ "~a ~a" package-name version))
+          (release-git-tag tag #:message (~ "~a ~a" package-name version))
           tag))))
 
 (define (release-publish! version notes)
   "Push the release, and open it on the forge unless the tag workflow does."
   (let* ((tag (~ "v~a" version))
          (branch (string-trim-both
-                  (git-output (list "rev-parse" "--abbrev-ref" "HEAD")))))
-    (git (list "push" "origin" branch) #:verbose? #t)
-    (git (list "push" "origin" tag) #:verbose? #t)
+                  (release-git-output (list "rev-parse" "--abbrev-ref" "HEAD")))))
+    (release-git (list "push" "origin" branch) #:verbose? #t)
+    (release-git (list "push" "origin" tag) #:verbose? #t)
     (if release-by-workflow?
         (log-info "Tagged ~a; the tag workflow publishes the release." tag)
         (begin
-          (run (list "gh" "release" "create" tag
+          (release-run (list "gh" "release" "create" tag
                      "--title" (~ "~a ~a" package-name version)
                      "--notes" (release-body version notes))
                #:verbose? #t)
@@ -789,7 +844,7 @@ that drifted is a release that would ship two answers to what it is."
   "Write the version source's version into every file that carries a copy."
   (let* ((version (release-version))
          (changed (release-sync! version))
-         (renamed (release-rename! version)))
+         (renamed (begin (release-refresh!) (release-rename! version))))
     (when (null? changed)
       (log-info "Every copy already says ~a." version))
     (for-each (lambda (file) (log-info "Wrote ~a into ~a." version file))
@@ -811,7 +866,7 @@ The worktree has to be clean before this runs, so that the release commit is
 the release and not everything a reader had in progress.  A version whose tag
 already exists is refused rather than retagged, and a release whose gate fails
 is not committed at all."
-  (when (git-dirty?)
+  (when (release-git-dirty?)
     (task-error "release: the worktree is not clean"
                 #:hint "Commit or stash what is in progress, then run it again."))
   (let* ((version (if version
@@ -825,19 +880,20 @@ is not committed at all."
                             (unless text
                               (task-error "release: no ~a in the working tree"
                                           #:args (list version-source)))
-                            (write-file version-source
+                            (release-write version-source
                                         (release-rewrite version-source-pattern
                                                          text version))))
                         version)
                       (release-version)))
          (tag (~ "v~a" version))
          (notes (release-notes-text version notes)))
-    (when (member tag (git-tags))
+    (when (member tag (release-git-tags))
       (task-error "release: ~a is already a tag; bump the version first"
                   #:args (list tag)
                   #:hint "Run `maak release X.Y.Z' with the next version."))
     (log-info "Releasing ~a ~a." package-name version)
     (release-sync! version)
+    (release-refresh!)
     (release-rename! version)
     (release-changelog! version notes)
     (release-debian! version notes)
