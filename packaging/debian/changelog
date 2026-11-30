@@ -1,3 +1,9 @@
+bewaking (0.5.17-1) unstable; urgency=medium
+
+  * Continuous integration: every pull request now runs the suite on Byggsteg.
+
+ -- Josep Bigorra <jjbigorra@gmail.com>  Mon, 30 Nov 2026 13:15:50 +0100
+
 bewaking (0.5.16-1) unstable; urgency=medium
 
   * Wear the crystal-glass badges of ggg 2.4.0: every badge of ggg's main
