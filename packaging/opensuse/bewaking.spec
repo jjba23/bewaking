@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        0.5.19
+Version:        0.5.20
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,8 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Wed Dec 02 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.5.20
+- Every asset ~dokgen~ writes is copied beside the chapter, so a published API reference no longer 404s on ~dokgen-index.json~ and ~dokgen-mermaid.js~.
 * Wed Dec 02 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.5.19
 - Builds against Guix master at ecbebf72 and the channel that carries jointhefreeworld 2.0.9; nothing else changed.
 * Mon Nov 30 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.5.18
