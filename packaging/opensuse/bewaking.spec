@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        0.6.0
+Version:        0.7.0
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,21 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Thu Dec 03 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.7.0
+- `encrypt-object` already sealed any datum, but a deployment keeping one in a
+  file had to redirect the envelope somewhere and strip the newline back off when
+  reading it. A sealed file names itself now: a `bewaking-sealed 1` header, the
+  envelope on the next line, and one final newline.
+  
+  The new `sealed-file-text` and `sealed-file-envelope` turn an envelope into that
+  text and back, and `bewaking object seal --out FILE` / `bewaking object open
+  --input FILE` are the file edges. The commands refuse each other's input: a bare
+  envelope, a plaintext datum or a file of another version is an error, not
+  something to guess at. The reader tolerates a missing, extra or
+  carriage-returned final newline; anything else, including trailing junk, is
+  refused. The writer refuses a value that is not an envelope and replaces the
+  destination through a temporary file, so a failed write cannot leave half a
+  credential file behind.
 * Thu Dec 03 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.6.0
 - `bewaking keygen` generates a deployment's keys: 32 random bytes from the
   system CSPRNG, printed as 64 lowercase hexadecimal characters. Standard output

@@ -1,3 +1,22 @@
+bewaking (0.7.0-1) unstable; urgency=medium
+
+  * `encrypt-object` already sealed any datum, but a deployment keeping one in a
+  file had to redirect the envelope somewhere and strip the newline back off when
+  reading it. A sealed file names itself now: a `bewaking-sealed 1` header, the
+  envelope on the next line, and one final newline.
+  
+  The new `sealed-file-text` and `sealed-file-envelope` turn an envelope into that
+  text and back, and `bewaking object seal --out FILE` / `bewaking object open
+  --input FILE` are the file edges. The commands refuse each other's input: a bare
+  envelope, a plaintext datum or a file of another version is an error, not
+  something to guess at. The reader tolerates a missing, extra or
+  carriage-returned final newline; anything else, including trailing junk, is
+  refused. The writer refuses a value that is not an envelope and replaces the
+  destination through a temporary file, so a failed write cannot leave half a
+  credential file behind.
+
+ -- Josep Bigorra <jjbigorra@gmail.com>  Thu, 03 Dec 2026 08:50:39 +0100
+
 bewaking (0.6.0-1) unstable; urgency=medium
 
   * `bewaking keygen` generates a deployment's keys: 32 random bytes from the
