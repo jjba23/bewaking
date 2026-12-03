@@ -23,6 +23,7 @@
   "bewaking — encrypted tokens, sealed objects and password tools
 
 Usage:
+  bewaking keygen           [--out FILE]
   bewaking token generate   [options]
   bewaking token decrypt    [options]
   bewaking token inspect    [options]
@@ -105,7 +106,18 @@ password verify:
   PASSWORD (positional) or one line on standard input
   Exits 1 when the password does not match, so a shell can branch on it.
 
+keygen:
+  --out FILE                    write the key to FILE instead of printing it
+
+  Prints a fresh 32-byte key, drawn from the system CSPRNG, as 64 lowercase
+  hexadecimal characters: one key for --encryption-key or --signing-key, and
+  two different keys for a deployment. Standard output is only used when it is
+  a terminal, so a redirect into a log is refused rather than obeyed; --out
+  creates the file with mode 0600 and refuses a path that already exists.
+
 Examples:
+  bewaking keygen --out ./encryption.key
+  bewaking keygen --out ./signing.key
   bewaking token generate --owner-id 42 --owner-name Joe \\
       --permissions read,write --encryption-key \"$K1\" --signing-key \"$K2\"
   bewaking token decrypt --token \"$TOKEN\" \\
@@ -322,6 +334,43 @@ Examples:
   (if last-attempt-error
       (format #f "(~a)" last-attempt-error)
       fallback))
+
+;; ====== keygen command ======
+
+(define (write-key-file file key)
+  "Write @var{key} to a new @var{file} only its owner can read.
+
+   O_EXCL refuses a path that already exists, so a key is never written over
+   the one it replaces and a symlink is not followed. The mode is 0600, and a
+   umask can only take bits away from it."
+  (when (file-exists? file)
+    (cli-error "~a already exists; refusing to overwrite a key file" file))
+  (let ((port (catch 'system-error
+                (lambda ()
+                  (open file (logior O_WRONLY O_CREAT O_EXCL) #o600))
+                (lambda (key . args)
+                  (cli-error "cannot create '~a': ~a" file
+                             (strerror (car (list-ref args 3))))))))
+    (display key port)
+    (newline port)
+    (close-port port)))
+
+(define (keygen-command options positionals)
+  "Print a fresh 32-byte key as 64 hexadecimal characters, or --out it to a file.
+
+   Standard output is used only when it is a terminal. A redirect is what a log
+   or a captured command line looks like from here, and a key that reaches one
+   is a key leaked, so the command refuses and names the option that keeps it."
+  (when (pair? positionals)
+    (cli-error "keygen: unexpected argument '~a'" (car positionals)))
+  (let ((file (opt options "out")))
+    (unless (or file (isatty? (current-output-port)))
+      (cli-error
+       "keygen: standard output is not a terminal, so the key would land in a log or a file; use --out FILE"))
+    (let ((key (bytes->base16 (random-bytes 32))))
+      (if file
+          (write-key-file file key)
+          (begin (display key) (newline))))))
 
 ;; ====== token command ======
 
@@ -584,6 +633,9 @@ Examples:
          (display usage))
         ((member (car args) '("--version" "-v"))
          (format #t "~a command-line interface~%" program-name))
+        ((equal? (car args) "keygen")
+         (let-values (((options positionals) (parse-options (cdr args))))
+           (keygen-command options positionals)))
         ((equal? (car args) "token") (dispatch-token (cdr args)))
         ((equal? (car args) "object") (dispatch-object (cdr args)))
         ((equal? (car args) "password") (dispatch-password (cdr args)))

@@ -6,6 +6,7 @@
 (define-module (veritas unit cli-spec)
   #:use-module (veritas veritas)
   #:use-module (ice-9 popen)
+  #:use-module (ice-9 regex)
   #:use-module (ice-9 string-fun)
   #:use-module (ice-9 textual-ports)
   #:use-module (bewaking cli)
@@ -300,6 +301,11 @@
                                   "token inspect")
                                  #t)
                             #:name "help lists the token inspect command")
+               (assert-true (and (string-contains
+                                  (cli-out (run-cli '("help")))
+                                  "bewaking keygen")
+                                 #t)
+                            #:name "help lists the keygen command")
                (assert-equal #:expect 0
                              #:got (cli-code (run-cli '("--version")))
                              #:name "version exits successfully")
@@ -575,7 +581,80 @@
                (assert-true (env-keys-round-trip?)
                             #:name "BEWAKING_ENCRYPTION_KEY and BEWAKING_SIGNING_KEY are picked up"))))
 
+;; ====== Keys ======
+
+;; A key is the secret the whole scheme reduces to, so `keygen` has to be
+;; usable in the two places a deployment actually keeps one: a terminal, and a
+;; file only its owner can read. It must never end up in a log, which is a
+;; redirect of standard output and therefore not a terminal.
+
+(define (file-contents file)
+  (call-with-input-file file get-string-all))
+
+(define (file-mode file)
+  (logand (stat:mode (stat file)) #o777))
+
+(define (keygen-with-file file)
+  (run-cli (list "keygen" "--out" file)))
+
+(define (keygen-writes-a-key-file?)
+  (let ((file (temp-path)))
+    (let ((result (keygen-with-file file)))
+      (let ((key (string-trim-right (file-contents file)))
+            (mode (file-mode file))
+            (stdout (cli-out result)))
+        (delete-file file)
+        (and (= 0 (cli-code result))
+             (string-null? stdout)
+             (if (string-match "^[0-9a-f]{64}$" key) #t #f)
+             (= #o600 mode))))))
+
+(define (keygen-keys-differ?)
+  (let ((first (temp-path))
+        (second (temp-path)))
+    (keygen-with-file first)
+    (keygen-with-file second)
+    (let ((different? (not (string=? (file-contents first)
+                                     (file-contents second)))))
+      (delete-file first)
+      (delete-file second)
+      different?)))
+
+(define (keygen-refuses-a-non-terminal?)
+  ;; Standard output is a string port here, so it looks to the command exactly
+  ;; like the `> deployment.log' redirect that must not receive a key. The
+  ;; refusal has to point at --out, or an operator's next move is to grep the
+  ;; usage text.
+  (let ((result (run-cli-with-error '("keygen"))))
+    (and (= 1 (list-ref result 2))
+         (string-null? (car result))
+         (if (string-contains (list-ref result 1) "--out") #t #f))))
+
+(define (keygen-refuses-to-overwrite?)
+  (let ((file (temp-path)))
+    (call-with-output-file file
+      (lambda (port) (display "keep-me" port)))
+    (let ((result (run-cli-with-error (list "keygen" "--out" file))))
+      (let ((kept? (string=? (file-contents file) "keep-me")))
+        (delete-file file)
+        (and (= 1 (list-ref result 2))
+             kept?
+             (if (string-contains (list-ref result 1) "exists") #t #f))))))
+
+(define keygen-suite
+  (suite "CLI keygen"
+         (test "keygen writes a private key file"
+               (assert-true (keygen-writes-a-key-file?)
+                            #:name "--out FILE writes 32 random bytes as hex, mode 0600, and echoes nothing")
+               (assert-true (keygen-keys-differ?)
+                            #:name "two runs generate two different keys"))
+         (test "keygen never writes the key where it can be logged"
+               (assert-true (keygen-refuses-a-non-terminal?)
+                            #:name "printing to a redirect exits with 1 and prints nothing")
+               (assert-true (keygen-refuses-to-overwrite?)
+                            #:name "an existing --out file is refused and left untouched"))))
+
 (define (spec)
   (veritas-run dispatch-suite token-suite object-suite password-suite
                rotation-metadata-suite format-policy-suite
-               password-hashing-suite cli-surface-suite))
+               password-hashing-suite cli-surface-suite keygen-suite))

@@ -46,11 +46,22 @@ https://jointhefreeworld.org/api-docs/bewaking/index.html
 :CUSTOM_ID: quick-start
 :END:
 
+#+begin_src shell
+# A key is 32 random bytes: generate each one, keep the two different, and
+# never print them into a log.
+./bin/bewaking keygen --out ./encryption.key
+./bin/bewaking keygen --out ./signing.key
+#+end_src
+
 #+begin_src scheme
+(use-modules (ice-9 string-fun)) ; string-trim-right
 (use-modules (bewaking bewaking))
 
-(define encryption-key "952e0690-6c3b-4828-b191-961bf98d055c") ; 1st seal
-(define signing-key    "503f5869-0a3c-4460-971f-5a88662de3fc") ; 2nd seal
+(define (read-key path)
+  (string-trim-right (call-with-input-file path get-string-all)))
+
+(define encryption-key (read-key "./encryption.key")) ; 1st seal
+(define signing-key    (read-key "./signing.key"))    ; 2nd seal
 
 (define (get-owner-details)
   '((id . "144959d3-7a8e-455e-b608-31e35145a2fa")
@@ -93,7 +104,7 @@ others where a topic continues:
 | [[file:docs/installation.org][Installation and dependencies]] | Every way to install, the complete dependency list and the OpenSSL wire format. |
 | [[file:docs/tokens.org][Tokens and payloads]] | What a token is, the double encryption pipeline, the payload fields and the token API. |
 | [[file:docs/sealing.org][Sealed envelopes and key rotation]] | The BWK3 format, authenticated metadata, reproducible sealing and rotation. |
-| [[file:docs/cli.org][Command-line interface]] | Token, object and password commands, key sources and exit codes. |
+| [[file:docs/cli.org][Command-line interface]] | Key generation, token, object and password commands, key sources and exit codes. |
 | [[file:docs/primitives.org][Cryptographic primitives]] | Base16/Base64, HMAC, PBKDF2, Argon2id, AES-GCM and OpenSSL interoperability. |
 | [[file:docs/passwords.org][Passwords]] | Strength scoring and generation, plus Argon2id PHC storage and verification. |
 | [[file:docs/web.org][Web applications]] | Stateless sessions, protected routes, sealed state and revocation. |

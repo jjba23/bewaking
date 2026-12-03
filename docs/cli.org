@@ -24,14 +24,51 @@ inside a Guix development shell (see [[file:installation.org::#installation][Ins
 ./bin/bewaking help
 #+end_src
 
+** Keys
+:PROPERTIES:
+:CUSTOM_ID: keys
+:END:
+
+Everything bewaking promises reduces to the keys being secret and unguessable,
+so the CLI generates them instead of asking you to invent one. =keygen= draws
+32 bytes from the system CSPRNG and prints them as 64 lowercase hexadecimal
+characters:
+
+#+begin_src shell
+./bin/bewaking keygen --out ./encryption.key
+./bin/bewaking keygen --out ./signing.key
+#+end_src
+
+=--out= creates the file with mode =0600=, so only its owner can read it, and
+refuses a path that already exists, so a key is never silently replaced. Two
+runs give two different keys, which is what a deployment needs: one key per
+seal, and never the same value in both.
+
+Without =--out= the key goes to standard output, and only when standard output
+is a terminal. A redirect is a file, and a file is where a log is written, so
+the command refuses rather than complying:
+
+#+begin_src shell
+./bin/bewaking keygen                  # a terminal: prints the key
+./bin/bewaking keygen > deployment.log # a log: refused, exits 1
+#+end_src
+
+The files are what =--encryption-key-file= and =--signing-key-file= read; the
+keys themselves are what =BEWAKING_ENCRYPTION_KEY= and =BEWAKING_SIGNING_KEY=
+hold. [[file:security.org::#choosing-and-keeping-keys][Choosing and keeping keys]]
+explains what makes a key weak and when to rotate one.
+
 ** Tokens
 :PROPERTIES:
 :CUSTOM_ID: tokens
 :END:
 
 #+begin_src shell
-export K1="952e0690-6c3b-4828-b191-961bf98d055c"   # encryption key
-export K2="503f5869-0a3c-4460-971f-5a88662de3fc"   # signing key
+# Two independent keys, readable only by their owner.
+./bin/bewaking keygen --out ./encryption.key
+./bin/bewaking keygen --out ./signing.key
+export K1="$(cat ./encryption.key)"   # encryption key
+export K2="$(cat ./signing.key)"      # signing key
 
 # Create a token.
 TOKEN=$(./bin/bewaking token generate \

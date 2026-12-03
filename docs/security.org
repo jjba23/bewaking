@@ -123,7 +123,19 @@ and none of them has to be protected. A key does.
 
 The keys are ordinary strings, so nothing forces them to be strong, which is one
 of the few ways to break the scheme without breaking the code. A good key is at
-least 32 bytes from a cryptographically strong source:
+least 32 bytes from a cryptographically strong source. =keygen= draws exactly
+that, and writes it where only you can read it:
+
+#+begin_src shell
+./bin/bewaking keygen --out ./encryption.key
+./bin/bewaking keygen --out ./signing.key
+#+end_src
+
+The file is created with mode =0600= and an existing one is refused rather than
+replaced. Without =--out= the key is printed only to a terminal, so a redirect
+into a log is refused; see [[file:cli.org::#keys][Keys]] for the command itself.
+
+Any other source is fine when it is strong in the same way:
 
 #+begin_src shell
 # 32 random bytes, hexadecimal: 64 hex characters, 256 bits.
@@ -132,10 +144,11 @@ openssl rand -hex 32
 head -c 32 /dev/urandom | base16 -w 0
 #+end_src
 
-A UUID (as used in the examples above for readability) carries about 122 bits of
-randomness and is acceptable; a word, a date, a project name, or a password you
-can remember is not. Do not stretch a weak key by hashing it or prefixing it with
-a constant; that adds no entropy. If a human-memorable secret must be the key,
+A UUID carries about 122 bits, and its shape is designed for uniqueness rather
+than for secrets, so it is not what a key should be. A word, a date, a project
+name, or a password you can remember is worse. Do not stretch a weak key by
+hashing it or prefixing it with a constant; that adds no entropy. If a
+human-memorable secret must be the key,
 seal with ~#:kdf 'argon2id~ (64 MiB, 3 passes by default) instead of the default
 PBKDF2: the derivation is meant to slow a guessing attacker down, and PBKDF2's
 10 000 iterations are far too cheap for a passphrase (see

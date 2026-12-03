@@ -107,11 +107,6 @@ the obfuscation.
 
 ## New features that would be worth having
 
-- **`bewaking keygen`.** The documentation suggests a UUID as a key, which is 122
-  bits of a shape designed for uniqueness rather than for secrets. A generator that
-  emits 32 random bytes in a printable form, refuses to print to a log, and can write
-  a file with the right permissions would improve every deployment that follows the
-  quick start.
 - **`bewaking kdf calibrate`.** The CLI documentation already quotes the numbers
   (64 MiB with three passes is around 90 ms per derivation, and a token derives
   twice). A command that measures this machine and prints recommended parameters
@@ -142,8 +137,8 @@ the obfuscation.
    keep refusals indistinguishable, keep expiry distinct — improves every caller.
 4. **`kdf calibrate` and published numbers.** Cheap, and it is the difference
    between a default defended by convention and one defended by measurement.
-5. **Rearguard work on the key advice:** `keygen`, keyring management in the CLI,
-   and a quick start that no longer suggests a UUID as a secret.
+5. **Keyring management in the CLI.** `keygen` and a quick start built on it are
+   in; adding a key to a keyring file, and retiring one, is still done by hand.
 6. **Revocation.** The design note is worth more than the patch: options, cost, and
    what it does to the stateless property, decided in the open.
 

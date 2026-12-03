@@ -15,7 +15,7 @@ The guide is split by topic; each document links onward where a topic continues.
 | [[file:installation.org][Installation and dependencies]] | Guix, Nix, container and distribution routes, the complete dependency list, and the OpenSSL wire format. |
 | [[file:tokens.org][Tokens and payloads]] | What a token is, the double-encryption and garbling pipeline, the payload fields, the token API and the flow diagrams. |
 | [[file:sealing.org][Sealed envelopes and key rotation]] | The single BWK3 format, authenticated metadata, reproducible sealing and key rotation. |
-| [[file:cli.org][Command-line interface]] | Token, object and password commands, key sources, rotation options and exit codes. |
+| [[file:cli.org][Command-line interface]] | Key generation, token, object and password commands, key sources, rotation options and exit codes. |
 | [[file:primitives.org][Cryptographic primitives]] | Base16/Base64, HMAC-SHA256, PBKDF2, Argon2id, AES-CBC/GCM and OpenSSL interoperability. |
 | [[file:passwords.org][Passwords]] | Strength scoring and generation, plus Argon2id PHC storage and verification. |
 | [[file:web.org][Web applications]] | Stateless sessions, protected routes, sealed state, rotation and revocation. |
