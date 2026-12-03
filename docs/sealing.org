@@ -118,9 +118,12 @@ how it is protected:
 #+end_src
 
 =object seal= takes the datum from =--input= or standard input and writes the
-file named by =--out=; =object open= prints the datum on standard output. The
-expiry options (=--ttl-seconds=, =--expires-at=), =--keyring=, =--key-id=, the
-KDF options and the open policy options work as they do for =object encrypt= and
+file named by =--out=, created with mode =0600= and replaced through a
+temporary file so a failed seal cannot leave half a credential behind;
+=object open= prints the datum on standard output. The expiry options
+(=--ttl-seconds=, =--expires-at=), =--keyring=, =--key-id=, the KDF options and
+the open policy options (=--max-age-seconds=, =--max-kdf-memory-kib=,
+=--max-kdf-iterations=) work as they do for =object encrypt= and
 =object decrypt=; see [[file:cli.org::#sealed-objects][Sealed objects]].
 
 The file is ciphertext, so its mode only decides who can see that a secret
@@ -259,7 +262,7 @@ exist for recovery and audit: they open expired data instead of refusing it.
 | Function            | Arguments                                                                                                       | Returns                                       |
 |---------------------+-----------------------------------------------------------------------------------------------------------------+-----------------------------------------------|
 | ~seal-envelope~     | =#:plaintext=, =#:encryption-key=, =#:signing-key=, =#:key-id=, =#:created-at=, =#:expires-at=, =#:ttl-seconds=, =#:kdf=, =#:random-source= | envelope string                               |
-| ~open-envelope~     | =#:sealed=, =#:encryption-key=, =#:signing-key=, =#:keyring=, =#:enforce-expiry?=, =#:max-age-seconds=, =#:now= | plaintext string (raises on tamper/expiry)    |
+| ~open-envelope~     | =#:sealed=, =#:encryption-key=, =#:signing-key=, =#:keyring=, =#:enforce-expiry?=, =#:max-age-seconds=, =#:max-kdf-memory-kib=, =#:max-kdf-iterations=, =#:now= | plaintext string (raises on tamper/expiry)    |
 | ~sealed-envelope?~  | =sealed=                                                                                                        | =#t= when it is a versioned envelope          |
 | ~envelope-metadata~ | =#:sealed=                                                                                                      | alist of version/key-id/created-at/expires-at |
 | ~envelope-expired?~ | =#:sealed=, =#:now=                                                                                             | =#t= when the recorded expiry has passed      |
@@ -271,6 +274,16 @@ exist for recovery and audit: they open expired data instead of refusing it.
 (open-envelope #:sealed sealed #:encryption-key k1 #:signing-key k2)
 ;; => "a shared secret"
 #+end_src
+
+=#:max-kdf-memory-kib= and =#:max-kdf-iterations= are the ceiling on the
+Argon2id cost the sealed body may record. The key is derived from that recorded
+cost *before* the tag can be checked, so the cost is the sender's choice until
+the reader bounds it: 256 MiB and 16 passes by default, well above the 64 MiB
+and three passes bewaking seals with. Data sealed deliberately above the ceiling
+opens once the caller raises it; a crafted body that asks for 4 GiB never costs
+more than a refusal. A deployment that accepts tokens from outside keeps these
+at what its own tokens need — they are the only thing between a stranger's token
+and this process's memory and time.
 
 ** Reproducible sealing
 :PROPERTIES:

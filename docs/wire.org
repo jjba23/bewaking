@@ -35,7 +35,9 @@ vectors, so an implementation can interoperate without porting Guile's ~write~.
 - *Base16*: lowercase ~0123456789abcdef~, two digits per byte, no prefix, no
   separators, no padding, no whitespace.
 - *Base64*: the standard alphabet ~A-Za-z0-9+/~ with =~= padding to a multiple
-  of four, one line, no whitespace (RFC 4648, section 4).
+  of four, one line, no whitespace (RFC 4648, section 4). The encoding is
+  canonical: the bits a padded group leaves unused MUST be zero, so a given byte
+  string has exactly one encoding and a reader rejects the others.
 - A *key* is a string. Its bytes are its UTF-8 encoding, and every derivation
   below takes those bytes as the password. The example keys are ASCII, so their
   bytes are the characters.
@@ -83,6 +85,8 @@ Base16 and therefore contains no dot, so splitting on =.= is unambiguous.
   is checked before anything else is parsed.
 - =<key-id>=, a non-empty label with no dot and no whitespace, naming the key
   pair the sealer used. It is not secret; it is what makes rotation possible.
+  A reader MUST refuse an envelope whose key id breaks that rule rather than
+  report a label the writer could not have produced.
 - =<created-at>=, the sealing time as a timestamp.
 - =<expires-at>=, the time after which the envelope MUST NOT be opened, or =-=
   when it never expires.
@@ -250,11 +254,18 @@ An opener MUST:
 
 1. reject any input that is not exactly a =BWK3= envelope;
 2. parse the header, and use its bytes as the associated data;
-3. derive the body key and check the tag — a failure MUST return no plaintext;
-4. only after the tag is accepted, enforce the expiry it was asked to enforce;
-5. ungarly, Base64-decode, derive the inner key and decrypt, checking the
-   PKCS#7 padding;
-6. Base64-decode the payload and parse it as a datum, if it wants the datum.
+3. bound the Argon2id cost the body records before deriving anything, and
+   refuse the envelope when that cost is above the reader's ceiling (a reader
+   MUST NOT spend unbounded memory or time on a body whose tag it has not yet
+   checked; bewaking's default ceiling is 256 MiB of memory and 16 passes, and
+   it is configurable);
+4. derive the body key and check the tag — a failure MUST return no plaintext;
+5. only after the tag is accepted, enforce the expiry it was asked to enforce;
+6. ungarly, Base64-decode, derive the inner key and decrypt, checking the
+   PKCS#7 padding (the inner parameters sit inside the plaintext the body's tag
+   has just authenticated, so unlike the body's own they cannot be chosen by an
+   unauthenticated sender);
+7. Base64-decode the payload and parse it as a datum, if it wants the datum.
 
 Two behavioural requirements go with the format:
 
@@ -274,7 +285,9 @@ Two behavioural requirements go with the format:
 :END:
 
 [[file:../resources/vectors/bwk3-vectors.json][bwk3-vectors.json]] holds the
-known-answer vectors, in JSON so that any language can read them:
+known-answer vectors, in JSON so that any language can read them. The file
+records its own licence (=MIT=, the same as the code), so a copy taken into
+another project carries its terms with it:
 
 | group         | what it pins                                                    |
 |---------------+-----------------------------------------------------------------|

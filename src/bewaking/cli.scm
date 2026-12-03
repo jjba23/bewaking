@@ -51,6 +51,13 @@ Rotation metadata (recorded in the sealed header and covered by the cipher tag):
   --expires-at TS               seal data that expires at an absolute Unix time
   --max-age-seconds N           refuse data sealed longer ago than N seconds
   --allow-expired               open expired data anyway (audit/recovery only)
+  --max-kdf-memory-kib N        refuse data whose recorded Argon2id memory cost
+                                is above N KiB (default 262144, i.e. 256 MiB)
+  --max-kdf-iterations N        refuse data whose recorded Argon2id pass count
+                                is above N (default 16)
+  The derivation runs before the cipher tag can be checked, so these two bound
+  what an untrusted token may cost this process. They only matter for data
+  sealed with --kdf argon2id; the default PBKDF2 cost is fixed.
 
 Key derivation (sealing only; opening reads it back from the data itself):
   --kdf NAME                    pbkdf2 (default) or argon2id
@@ -199,14 +206,19 @@ Examples:
 (define (write-file file text)
   "Write @var{text} to @var{file}, replacing what was there.
 
-   The text goes to a temporary file beside the destination and is renamed into
-   place, so a write that fails cannot leave a half-written file where a
-   credential used to be."
+   The text goes to a temporary file beside the destination, created with
+   O_EXCL and mode 0600, and is renamed into place: a write that fails cannot
+   leave a half-written file where a credential used to be, a stale temporary
+   cannot be redirected through, and the result is not readable by anyone but
+   its owner whatever the umask says."
   (let ((temporary (format #f "~a.new-~a" file (getpid))))
     (call-with-error-handler
      (lambda ()
-       (call-with-output-file temporary
-         (lambda (port) (display text port)))
+       (let ((port (open temporary
+                         (logior O_WRONLY O_CREAT O_EXCL O_TRUNC)
+                         #o600)))
+         (display text port)
+         (close-port port))
        (rename-file temporary file))
      (lambda (key args)
        (when (file-exists? temporary)
@@ -291,13 +303,25 @@ Examples:
                 #f))))
 
 (define (open-policy-args options)
-  "Return two values for opening: whether to enforce expiry (the default, turned
-   off by --allow-expired) and the optional --max-age-seconds rotation policy."
-  (let ((max-age (opt options "max-age-seconds")))
+  "Return four values for opening: whether to enforce expiry (the default, turned
+   off by --allow-expired), the optional --max-age-seconds rotation policy, and
+   the ceiling on the Argon2id cost the sealed data may record. The last two are
+   the only thing standing between a crafted body and the work it can ask this
+   process to do before the tag is checked, so a caller that passes nothing gets
+   the library's defaults rather than no bound at all."
+  (let ((max-age (opt options "max-age-seconds"))
+        (max-memory (opt options "max-kdf-memory-kib"))
+        (max-iterations (opt options "max-kdf-iterations")))
     (values (not (opt options "allow-expired"))
             (if max-age
                 (parse-integer-option max-age "--max-age-seconds")
-                #f))))
+                #f)
+            (if max-memory
+                (parse-integer-option max-memory "--max-kdf-memory-kib")
+                default-open-max-memory-kib)
+            (if max-iterations
+                (parse-integer-option max-iterations "--max-kdf-iterations")
+                default-open-max-iterations))))
 
 (define (kdf-option options)
   "Return the key-derivation specification selected by the --kdf options.
@@ -459,7 +483,9 @@ Examples:
 
 (define (token-decrypt options)
   (let-values (((encryption-key signing-key keyring key-id) (require-keys options)))
-    (let-values (((enforce-expiry? max-age-seconds) (open-policy-args options)))
+    (let-values (((enforce-expiry? max-age-seconds max-kdf-memory-kib
+                    max-kdf-iterations)
+                  (open-policy-args options)))
       (let ((payload (attempt
                       (lambda ()
                         (unsafe-decrypt-token #:token (token-input options)
@@ -468,7 +494,11 @@ Examples:
                                               #:keyring keyring
                                               #:enforce-expiry? enforce-expiry?
                                               #:max-age-seconds
-                                              max-age-seconds)))))
+                                              max-age-seconds
+                                              #:max-kdf-memory-kib
+                                              max-kdf-memory-kib
+                                              #:max-kdf-iterations
+                                              max-kdf-iterations)))))
         (if payload
             (begin (write payload) (newline))
             (cli-error "failed to decrypt token ~a"
@@ -538,7 +568,9 @@ Examples:
 
 (define (object-decrypt options)
   (let-values (((encryption-key signing-key keyring key-id) (require-keys options)))
-    (let-values (((enforce-expiry? max-age-seconds) (open-policy-args options)))
+    (let-values (((enforce-expiry? max-age-seconds max-kdf-memory-kib
+                    max-kdf-iterations)
+                  (open-policy-args options)))
       (let ((datum (attempt
                     (lambda ()
                       (unsafe-decrypt-object #:object (input-string options)
@@ -548,7 +580,11 @@ Examples:
                                              #:enforce-expiry?
                                              enforce-expiry?
                                              #:max-age-seconds
-                                             max-age-seconds)))))
+                                             max-age-seconds
+                                             #:max-kdf-memory-kib
+                                             max-kdf-memory-kib
+                                             #:max-kdf-iterations
+                                             max-kdf-iterations)))))
         (if datum
             (begin (write datum) (newline))
             (cli-error "failed to decrypt object ~a"
@@ -590,18 +626,21 @@ Examples:
       (cli-error "object open: --input FILE is required"))
     (let-values (((encryption-key signing-key keyring key-id)
                   (require-keys options)))
-      (let-values (((enforce-expiry? max-age-seconds)
-                    (open-policy-args options)))
-        (let* ((text (read-file file))
-               (datum (attempt
-                       (lambda ()
-                         (unsafe-decrypt-object
-                          #:object (sealed-file-envelope #:text text)
-                          #:encryption-key encryption-key
-                          #:signing-key signing-key
-                          #:keyring keyring
-                          #:enforce-expiry? enforce-expiry?
-                          #:max-age-seconds max-age-seconds)))))
+          (let-values (((enforce-expiry? max-age-seconds max-kdf-memory-kib
+                          max-kdf-iterations)
+                        (open-policy-args options)))
+              (let* ((text (read-file file))
+                     (datum (attempt
+                             (lambda ()
+                               (unsafe-decrypt-object
+                                #:object (sealed-file-envelope #:text text)
+                                #:encryption-key encryption-key
+                                #:signing-key signing-key
+                                #:keyring keyring
+                                #:enforce-expiry? enforce-expiry?
+                                #:max-age-seconds max-age-seconds
+                                #:max-kdf-memory-kib max-kdf-memory-kib
+                                #:max-kdf-iterations max-kdf-iterations)))))
           (if datum
               (begin (write datum) (newline))
               (cli-error "failed to open object ~a"

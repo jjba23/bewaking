@@ -75,7 +75,10 @@ And the one thing this cannot do:
   interpret.
 - *Malformed input is refused early.* A wrong key surfaces as a padding or
   format error before any payload is parsed, instead of being mistaken for
-  valid data. Base64 and Base16 input is validated character by character.
+  valid data. Base16 is validated digit by digit, and Base64 is required to be
+  the canonical form: a padded group whose unused bits are not zero is refused,
+  so one value does not have two encodings that look different and decode the
+  same.
 - *Authenticity is checked explicitly, by one mechanism.* Every sealed value is
   a BWK3 envelope, and its authenticity comes from AES-256-GCM, whose tag covers
   the rotation metadata (=key-id=, =created-at=, =expires-at=) as associated
@@ -89,6 +92,19 @@ And the one thing this cannot do:
   old data may be, and a keyring entry's =not-before= / =not-after= window
   restricts when a key may be used. Expired data is refused rather than quietly
   decrypted, and a retired key stops opening its data at once.
+- *Resource bounds are enforced before the work is done.* Opening derives the
+  body key from the cost the body itself records, and that derivation runs
+  *before* the cipher tag can be checked, so the cost is the sender's choice. A
+  reader therefore refuses a recorded Argon2id cost above its ceiling — 256 MiB
+  and 16 passes by default, moved with =#:max-kdf-memory-kib= /
+  =#:max-kdf-iterations= (or =--max-kdf-memory-kib= /
+  =--max-kdf-iterations=) — instead of paying it. A crafted token naming 4 GiB
+  and four billion passes is refused in microseconds, with the same unspecific
+  message as any other envelope that will not open, so the bound is not an
+  oracle either. The same rule covers a password hash a verifier is handed:
+  parameters outside what Argon2id can honour, or above =#:max-memory-kib= /
+  =#:max-iterations=, make it an unverifiable hash rather than an error or an
+  allocation.
 - *A refusal is not an oracle.* An unknown key id, a missing keyring entry, a
   retired or not-yet-active key, a wrong key and an altered body all raise the
   same error, and the attempt is made with a placeholder key rather than
@@ -101,9 +117,12 @@ And the one thing this cannot do:
   reversible by design; the real protection comes from the two independent
   AES-256 keys.
 - *Key handling is the caller's responsibility.* Keep the ~encryption-key~ and
-  ~signing-key~ secret and distinct. Keys are used in-process and never travel
-  through a command line, so they do not appear in the process list; they are
-  still ordinary Guile strings, so avoid printing or logging them.
+  ~signing-key~ secret and distinct. The library never puts a key on a command
+  line; the CLI accepts =--encryption-key= and =--signing-key= for convenience,
+  and a key passed that way is in your shell history and in the process list,
+  which is why =--encryption-key-file= and =BEWAKING_ENCRYPTION_KEY= are the
+  documented way to pass one. Keys are ordinary Guile strings in memory, so
+  avoid printing or logging them.
 
 ----------------
 
@@ -276,19 +295,18 @@ what that buys them, and what it does not.
   advantage, and the whole answer is
   [[#choosing-and-keeping-keys][long random keys (or Argon2id for a
   passphrase)]].
-- *A chosen key-derivation cost.* The Argon2id parameters travel inside the
-  sealed body, so a crafted body can name a deliberately expensive derivation
-  (up to the validated bound of 4 GiB of memory and four billion passes) and
-  make the *receiver* spend that much work before the tag is even checked, so
-  source knowledge turns into a small denial-of-service primitive. The bound is
-  enforced *before* anything is allocated, so the worst case is capped rather
-  than unbounded, but the cap is high enough to matter. The default PBKDF2 cost
-  is fixed at 10 000 iterations, so tokens sealed with the default are not
-  affected; if your application accepts Argon2id bodies from untrusted clients,
-  keep sealing with the default, or reject tokens that arrive without a prior
-  authenticated step. The suite pins this: a payload whose recorded cost is
-  above the bound is refused with a parameter error (not by running the
-  derivation), while a cost inside the bound is derived and then fails the tag.
+- *A chosen key-derivation cost, up to the reader's ceiling.* The Argon2id
+  parameters travel inside the sealed body, so a crafted body can name an
+  expensive derivation and make the receiver spend that work before the tag is
+  checked. Opening therefore has a ceiling of its own — 256 MiB of memory and 16
+  passes by default — enforced before anything is allocated; a deployment that
+  seals above it raises the ceiling deliberately with =#:max-kdf-memory-kib= /
+  =#:max-kdf-iterations=, or the =--max-kdf-*= command-line options. The default
+  PBKDF2 cost is fixed at 10 000 iterations, so data sealed with the default is
+  not affected at all. What remains is honest residue: a body inside the ceiling
+  still costs up to the ceiling before it is refused, and the default 64 MiB
+  with three passes is around 0.1 s. A deployment that never opens untrusted
+  tokens can ignore all of this.
 - *Which key ids exist: closed.* Every "we could not open this" cause returns the
   same error, and an unresolvable key id is opened against a placeholder key
   instead of being abandoned early, so the refusal does not differ in message or

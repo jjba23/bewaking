@@ -660,12 +660,25 @@
                                             some-valid-signing-key
                                             #:token bare-base16-token)
                              #:name "a pre-versioning bare Base16 token is refused")
-               (assert-false (decrypt-object #:object bare-base16-token
-                                             #:encryption-key
-                                             some-valid-encryption-key
-                                             #:signing-key
-                                             some-valid-signing-key)
-                             #:name "a bare Base16 object is refused"))
+                              (assert-false (decrypt-object #:object bare-base16-token
+                                                            #:encryption-key
+                                                            some-valid-encryption-key
+                                                            #:signing-key
+                                                            some-valid-signing-key)
+                                           #:name "a bare Base16 object is refused")
+                              ;; The key id is a header field, and the format says it carries
+                              ;; no whitespace: a reader validates it rather than reporting a
+                              ;; label the writer could never have produced.
+                              (assert-false (envelope-metadata #:sealed "BWK3.a b.1.-.deadbeef")
+                                            #:name "a key id with whitespace is not metadata")
+                              (assert-true (raises? (lambda ()
+                                                      (open-envelope
+                                                       #:sealed "BWK3.a b.1.-.deadbeef"
+                                                       #:encryption-key
+                                                       some-valid-encryption-key
+                                                       #:signing-key
+                                                       some-valid-signing-key)))
+                                           #:name "a key id with whitespace is refused when opening"))
          (test "no reader is left for the earlier formats"
                ;; Versions 1 and 2 authenticated with an HMAC. Keeping a reader
                ;; around would keep that code reachable; there is none, and these
@@ -1259,11 +1272,66 @@
                (assert-true (sealed-file-refuses-non-envelope?)
                             #:name "writing a value that is not an envelope is refused"))))
 
+;; ====== Opening resource bounds ======
+;;
+;; Deriving the body key happens before the tag can be checked, so the
+;; recorded Argon2id cost is the sender's choice until the reader bounds it. A
+;; token or an object that arrives from outside must not be able to make the
+;; receiver spend minutes or gigabytes on a value it is about to refuse.
+
+(define (argon2id-object memory-kib iterations)
+  (encrypt-object #:payload '((a . 1))
+                  #:encryption-key some-valid-encryption-key
+                  #:signing-key some-valid-signing-key
+                  #:kdf (list (cons 'kdf 'argon2id)
+                              (cons 'memory-kib memory-kib)
+                              (cons 'iterations iterations)
+                              (cons 'parallelism 1))))
+
+(define (object-opened-with-ceiling memory-kib iterations ceiling)
+  (decrypt-object #:object (argon2id-object memory-kib iterations)
+                  #:encryption-key some-valid-encryption-key
+                  #:signing-key some-valid-signing-key
+                  #:max-kdf-memory-kib ceiling))
+
+(define (object-opened-with-iteration-ceiling ceiling)
+  (decrypt-object #:object (argon2id-object 64 1)
+                  #:encryption-key some-valid-encryption-key
+                  #:signing-key some-valid-signing-key
+                  #:max-kdf-iterations ceiling))
+
+(define (token-opened-with-iteration-ceiling ceiling)
+  (let ((token (generate-token #:encryption-key some-valid-encryption-key
+                               #:signing-key some-valid-signing-key
+                               #:get-owner-details get-owner-details
+                               #:kdf 'argon2id
+                               #:token-id "123e4567-e89b-12d3-a456-426655440000"
+                               #:now 1800000000)))
+    (decrypt-token #:token token
+                   #:encryption-key some-valid-encryption-key
+                   #:signing-key some-valid-signing-key
+                   #:max-kdf-iterations ceiling)))
+
+(define opening-bounds-suite
+  (suite "Opening resource bounds"
+         (test "the recorded cost is spent only up to the reader's ceiling"
+               (assert-equal #:expect '((a . 1))
+                             #:got (object-opened-with-ceiling 64 1 64)
+                             #:name "a cost at the ceiling opens")
+               (assert-false (object-opened-with-ceiling 64 1 32)
+                             #:name "a memory cost above the ceiling is refused")
+               (assert-false (object-opened-with-iteration-ceiling 0)
+                             #:name "a pass count above the ceiling is refused")
+               (assert-false (token-opened-with-iteration-ceiling 1)
+                             #:name "a token sealed with three passes is refused at a ceiling of one")
+               (assert-true (and (token-opened-with-iteration-ceiling 3) #t)
+                            #:name "the same token opens once the ceiling allows its cost"))))
+
 (define (spec)
   (veritas-run generate-token-suite decode-token-suite lossless-token-suite
                garble-ungarble-string-suite has-needed-permissions-suite
                is-token-expired-suite token-helpers-suite
                generic-object-suite sealed-envelope-suite
                envelope-metadata-suite determinism-suite
-               payload-primitives-suite sealed-file-suite))
-
+               payload-primitives-suite sealed-file-suite
+               opening-bounds-suite))

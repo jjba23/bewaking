@@ -1,6 +1,7 @@
 {
   "name": "bewaking BWK3 wire format vectors",
   "version": 1,
+  "license": "MIT",
   "envelopes": [
     {
       "name": "bwk3-pbkdf2",

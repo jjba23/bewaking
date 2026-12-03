@@ -176,6 +176,17 @@
                (assert-equal #:expect "hello"
                              #:got (base16-decode (base16-encode "hello"))
                              #:name "encoding then decoding is lossless"))
+         (test "padding bits must be zero"
+               ;; One value has one encoding: the bits a padded group leaves
+               ;; unused must be zero, or two different strings decode to the
+               ;; same bytes.
+               (assert-error (lambda () (base64->bytes "AB=="))
+                             #:name "a padded group with a non-zero trailing bit raises")
+               (assert-error (lambda () (base64->bytes "ABC="))
+                             #:name "two output bytes with non-zero trailing bits raise")
+               (assert-equal #:expect 0
+                             #:got (bytevector-u8-ref (base64->bytes "AA==") 0)
+                             #:name "the canonical encoding of the same byte still decodes"))
          (test "malformed input is rejected"
                (assert-error (lambda () (base16-decode "abc"))
                              #:name "an odd number of digits raises")
@@ -771,7 +782,39 @@
                                 (crafted-argon2id-payload 8192 1 1)
                                 encryption-key))
                              "GCM authentication failed")
-                            #:name "a cost inside the bounds is derived, then fails the tag: the bound is not a blanket refusal"))))
+                            #:name "a cost inside the bounds is derived, then fails the tag: the bound is not a blanket refusal")
+               ;; A reader pays the recorded cost before it can check the tag,
+               ;; so the cost is the sender's choice until the reader says
+               ;; otherwise. The default ceiling is what a receiver will spend
+               ;; on a body it has not authenticated yet.
+               (assert-true (refused-with-message?
+                             (lambda ()
+                               (gcm-decrypt
+                                (crafted-argon2id-payload 262145 1 1)
+                                encryption-key))
+                             "this reader accepts")
+                            #:name "a cost above the default ceiling is refused")
+               (assert-true (refused-with-message?
+                             (lambda ()
+                               (gcm-decrypt
+                                (crafted-argon2id-payload 65536 1 1)
+                                encryption-key #:max-memory-kib 1024))
+                             "this reader accepts")
+                            #:name "a cost above the caller's ceiling is refused")
+               (assert-true (refused-with-message?
+                             (lambda ()
+                               (gcm-decrypt
+                                (crafted-argon2id-payload 65536 1 1)
+                                encryption-key #:max-iterations 0))
+                             "this reader accepts")
+                            #:name "a pass count above the caller's ceiling is refused")
+               (assert-true (refused-with-message?
+                             (lambda ()
+                               (gcm-decrypt
+                                (crafted-argon2id-payload 8192 1 1)
+                                encryption-key #:max-memory-kib 8192))
+                             "GCM authentication failed")
+                            #:name "a cost at the caller's own ceiling is still derived"))))
 
 (define constant-time-suite
   (suite "Constant-time comparison"

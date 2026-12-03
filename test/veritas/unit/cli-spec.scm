@@ -679,6 +679,7 @@
                                          "--encryption-key" encryption-key
                                          "--signing-key" signing-key)))
            (text (file-contents sealed))
+           (mode (file-mode sealed))
            (opened (run-cli (list "object" "open" "--input" sealed
                                   "--encryption-key" encryption-key
                                   "--signing-key" signing-key))))
@@ -687,9 +688,60 @@
       (and (= 0 (cli-code sealed-result))
            (string-null? (cli-out sealed-result))
            (if (string-prefix? "bewaking-sealed 1\nBWK3." text) #t #f)
+           ;; A sealed file holds a credential, so it is created for its owner
+           ;; alone, whatever the umask says.
+           (= #o600 mode)
            (= 0 (cli-code opened))
            (if (string-contains (cli-out opened) "(user . \"joe\")") #t #f)
            (if (string-contains (cli-out opened) "(score . 7)") #t #f)))))
+
+(define (seal-failure-keeps-the-old-file?)
+  ;; A seal that cannot be made must not be allowed to reach the file: what a
+  ;; deployment sealed yesterday is still what it needs tomorrow.
+  (let ((payload (temp-path))
+        (sealed (temp-path)))
+    (write-datum-file payload '((a . 1)))
+    (call-with-output-file sealed
+      (lambda (port) (display "sealed yesterday\n" port)))
+    (let ((failed (run-cli (list "object" "seal"
+                                 "--input" payload
+                                 "--out" sealed
+                                 "--key-id" ""
+                                 "--encryption-key" encryption-key
+                                 "--signing-key" signing-key))))
+      (let ((kept (file-contents sealed)))
+        (delete-file payload)
+        (delete-file sealed)
+        (and (= 1 (cli-code failed))
+             (string=? kept "sealed yesterday\n"))))))
+
+(define (cli-bounds-the-recorded-kdf-cost?)
+  ;; Sealed with 64 KiB and one pass, so a ceiling below that must refuse the
+  ;; file that opens without one.
+  (let ((payload (temp-path))
+        (sealed (temp-path)))
+    (write-datum-file payload '((a . 1)))
+    (let* ((sealed-result (run-cli (list "object" "seal"
+                                         "--input" payload
+                                         "--out" sealed
+                                         "--kdf" "argon2id"
+                                         "--kdf-memory-kib" "64"
+                                         "--kdf-iterations" "1"
+                                         "--encryption-key" encryption-key
+                                         "--signing-key" signing-key)))
+           (bounded (run-cli (list "object" "open" "--input" sealed
+                                   "--max-kdf-memory-kib" "32"
+                                   "--encryption-key" encryption-key
+                                   "--signing-key" signing-key)))
+           (allowed (run-cli (list "object" "open" "--input" sealed
+                                   "--max-kdf-memory-kib" "64"
+                                   "--encryption-key" encryption-key
+                                   "--signing-key" signing-key))))
+      (delete-file payload)
+      (delete-file sealed)
+      (and (= 0 (cli-code sealed-result))
+           (= 1 (cli-code bounded))
+           (= 0 (cli-code allowed))))))
 
 (define (object-open-refuses-a-bare-envelope?)
   (let ((payload (temp-path))
@@ -720,12 +772,17 @@
   (suite "CLI sealed files"
          (test "object seal and object open round-trip a credential file"
                (assert-true (object-seal-open-round-trip?)
-                            #:name "seal writes the header and open reads it back"))
+                            #:name "seal writes the header and open reads it back, owner-readable only")
+               (assert-true (seal-failure-keeps-the-old-file?)
+                            #:name "a seal that fails leaves the previous file untouched"))
          (test "the file format is not guessed at"
                (assert-true (object-open-refuses-a-bare-envelope?)
                             #:name "open refuses a file without the sealed-file header")
                (assert-true (object-seal-requires-out?)
-                            #:name "seal without --out exits with 1"))))
+                            #:name "seal without --out exits with 1"))
+         (test "opening bounds the cost the file records"
+               (assert-true (cli-bounds-the-recorded-kdf-cost?)
+                            #:name "--max-kdf-memory-kib refuses a file above the ceiling and opens it at the ceiling"))))
 
 (define (spec)
   (veritas-run dispatch-suite token-suite object-suite password-suite

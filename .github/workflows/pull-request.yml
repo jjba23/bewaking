@@ -26,9 +26,9 @@
 # `branch-name' and `clone-url' are what make a pull request from a fork
 # testable at all: a run under this event is on `trunk', so the branch to check
 # out is the one the patch came from, and the repository to clone it from is
-# the fork's rather than this one.  The bridge pinned here is the released one,
-# so the script that submits the job is the script of that release and not of a
-# branch that can move under it.
+# the fork's rather than this one. The bridge pinned here is the released one,
+# by the commit v0.1.2 names rather than by the tag, so neither a branch nor a
+# tag can move the script that submits the job.
 #
 # What runs here is a gate and never a deployment: the tasks that act on the
 # machine -- `deploy', `migrate', `restart' -- belong to `ci.yml', where a push
@@ -55,7 +55,7 @@ concurrency:
 jobs:
   byggsteg:
     name: 🧱 Byggsteg
-    uses: jjba23/byggsteg-github/.github/workflows/byggsteg.yml@v0.1.2
+    uses: jjba23/byggsteg-github/.github/workflows/byggsteg.yml@4c6dc1329555d4f3dec5af7b9cca857412430ad6
     with:
       tasks: maak-test
       branch-name: ${{ github.event.pull_request.head.ref }}

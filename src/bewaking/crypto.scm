@@ -41,6 +41,8 @@
             default-argon2id-memory-kib
             default-argon2id-iterations
             default-argon2id-parallelism
+            default-open-max-memory-kib
+            default-open-max-iterations
             constant-time-equal?
             call-with-error-handler
             condition-message))
@@ -509,15 +511,27 @@
           (bytevector-u8-set! bytes (+ (* 3 g) 2) (logand triple 255))))
       (when (= tail 3)
         (let ((base (* 3 groups))
+              (last (vector-ref symbols (+ (* 4 groups) 2)))
               (triple (+ (* 262144 (vector-ref symbols (* 4 groups)))
                          (* 4096 (vector-ref symbols (+ (* 4 groups) 1)))
                          (* 64 (vector-ref symbols (+ (* 4 groups) 2))))))
+          ;; Two output bytes use 16 of the 18 bits three symbols carry; the
+          ;; two low bits of the last symbol have nowhere to go.
+          (unless (zero? (logand last 3))
+            (error
+             "bewaking: malformed base64 input (non-zero padding bits)."))
           (bytevector-u8-set! bytes base (logand (ash triple -16) 255))
           (bytevector-u8-set! bytes (+ base 1) (logand (ash triple -8) 255))))
       (when (= tail 2)
         (let ((base (* 3 groups))
+              (last (vector-ref symbols (+ (* 4 groups) 1)))
               (triple (+ (* 262144 (vector-ref symbols (* 4 groups)))
                          (* 4096 (vector-ref symbols (+ (* 4 groups) 1))))))
+          ;; One output byte uses 12 of the 18 bits; the second symbol's four
+          ;; low bits must be zero for the encoding to be the canonical one.
+          (unless (zero? (logand last 15))
+            (error
+             "bewaking: malformed base64 input (non-zero padding bits)."))
           (bytevector-u8-set! bytes base (logand (ash triple -16) 255))))
       bytes)))
 
@@ -810,6 +824,25 @@
         (cons 'iterations default-argon2id-iterations)
         (cons 'parallelism default-argon2id-parallelism)))
 
+;; The cost a *reader* will pay for a derivation it did not choose.
+;;
+;; The Argon2id parameters travel inside the sealed body, and the body's key is
+;; derived from them *before* the authentication tag can be checked. Whoever
+;; writes the body therefore picks the receiver's work, and a body that is about
+;; to be refused still costs what it asks for. Without a ceiling of its own, a
+;; reader would be honouring values up to `max-argon2id-memory-kib' (4 GiB) and
+;; `max-argon2id-iterations' (four billion passes) on demand.
+;;
+;; These two bounds are what opening accepts by default, and callers that need
+;; more pass `#:max-memory-kib' / `#:max-iterations' explicitly. They match the
+;; defaults a password verifier uses, and are far above the 64 MiB and three
+;; passes bewaking seals with by default.
+(define default-open-max-memory-kib
+  262144)
+
+(define default-open-max-iterations
+  16)
+
 ;; 4 GiB is far past any interactive cost, so this bound only catches a
 ;; mistyped parameter before it tries to allocate the machine's memory.
 (define max-argon2id-memory-kib
@@ -871,6 +904,21 @@
      (format #f
              "bewaking: the Argon2id 'iterations' must be an integer between 1 and ~a."
              max-argon2id-iterations))))
+
+(define (check-open-cost memory-kib iterations max-memory-kib max-iterations)
+  "Raise an error when a recorded Argon2id cost is above what this reader will
+   pay.
+
+   The body says how expensive its own key derivation is, and the tag that would
+   prove the body genuine can only be checked once that derivation has run. So
+   the cost is checked first, against the reader's ceiling, and refused rather
+   than spent."
+  (unless (and (integer? memory-kib) (<= memory-kib max-memory-kib)
+               (integer? iterations) (<= iterations max-iterations))
+    (error
+     (format #f
+             "bewaking: the sealed data records an Argon2id cost of ~a KiB and ~a passes, above the ~a KiB and ~a passes this reader accepts."
+             memory-kib iterations max-memory-kib max-iterations))))
 
 (define* (argon2id-derive password salt length
                           #:key (memory-kib default-argon2id-memory-kib)
@@ -1268,17 +1316,24 @@
          (derived-key (derive-key-material spec key salt key-length)))
     (aes-256-gcm-decrypt derived-key nonce sealed associated-data)))
 
-(define* (gcm-decrypt sealed key #:key associated-data)
+(define* (gcm-decrypt sealed key #:key associated-data
+                       (max-memory-kib default-open-max-memory-kib)
+                       (max-iterations default-open-max-iterations))
   "Open a Base16 string produced by `gcm-encrypt' under the string @var{key}, and
    return the plaintext bytevector.
 
    Which key derivation to use, and with which parameters, is read from the
    sealed payload itself, so nothing has to be configured to open it. The
-   recorded parameters are checked before a key is derived from them. Raises an
-   error when the payload is malformed or truncated, when its key derivation is
-   unknown, or when the authentication tag does not match — as happens with a
-   wrong key, altered ciphertext, or associated data that is not the same as
-   when the payload was sealed."
+   recorded parameters are checked before a key is derived from them, and an
+   Argon2id cost above @var{max-memory-kib} or @var{max-iterations} is refused
+   rather than paid: the parameters are the sender's choice, and the tag that
+   would prove them genuine can only be checked after the derivation. The
+   defaults (`default-open-max-memory-kib', `default-open-max-iterations') are
+   what an untrusted token is allowed to cost. Raises an error when the payload
+   is malformed or truncated, when its key derivation is unknown, or when the
+   authentication tag does not match — as happens with a wrong key, altered
+   ciphertext, or associated data that is not the same as when the payload was
+   sealed."
   (let* ((raw (base16->bytes sealed))
          (length (bytevector-length raw))
          (minimum (+ 1 gcm-salt-length gcm-nonce-length gcm-tag-length)))
@@ -1294,6 +1349,7 @@
          (let ((memory-kib (u32-bytes->unsigned-integer raw 1))
                (iterations (u32-bytes->unsigned-integer raw 5))
                (parallelism (u32-bytes->unsigned-integer raw 9)))
+           (check-open-cost memory-kib iterations max-memory-kib max-iterations)
            (validate-argon2id-parameters memory-kib iterations parallelism)
            (gcm-open-body raw (+ 1 parameter-length)
                           (list (cons 'kdf 'argon2id)

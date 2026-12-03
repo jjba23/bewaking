@@ -86,6 +86,13 @@ Current coverage includes:
   plaintext, and refused once its tag is altered; the token vector's payload
   text and the sealed-file text are checked the same way, so
   [[file:wire.org][the specification]] cannot drift from the code.
+- the resource bounds a reader enforces: a payload whose recorded Argon2id cost
+  is above the reader's ceiling — the default one and a caller's — is refused
+  before any memory is spent, while a cost at the ceiling is derived; a password
+  hash recording parameters Argon2id cannot honour is an unverifiable hash
+  rather than an error, so a verifier answers =#f= where its contract says
+  =#f=; canonical Base64 (zero padding bits) is required; and a key id that
+  breaks the header's rule is refused instead of being reported as metadata.
 
 ----------------
 

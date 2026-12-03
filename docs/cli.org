@@ -166,6 +166,23 @@ and no key material, so the CLI cannot be used to enumerate a keyring. See
 [[file:sealing.org::#a-refusal-does-not-enumerate-the-keyring][A refusal does not enumerate
  the keyring]].
 
+Opening also bounds what the sealed data may cost it. A body sealed with
+~--kdf argon2id~ records its own memory and pass count, and that derivation runs
+before the cipher tag can be checked, so a crafted token would otherwise choose
+the work the receiver does. The ceiling is 256 MiB and 16 passes by default,
+and can be moved:
+
+#+begin_src shell
+./bin/bewaking token decrypt --token "$TOKEN" \
+  --max-kdf-memory-kib 262144 --max-kdf-iterations 16 \
+  --encryption-key-file ./encryption.key --signing-key-file ./signing.key
+#+end_src
+
+Data sealed with the default PBKDF2 cost is unaffected: its 10 000 iterations
+are fixed by the format. A practical deployment that never opens tokens from
+outside can leave both options alone; one that does keeps them at or below what
+its own tokens need.
+
 ** Sealed objects
 :PROPERTIES:
 :CUSTOM_ID: sealed-objects
@@ -199,8 +216,11 @@ a header line so nothing has to guess what it is:
 ~object seal~ writes the header and the envelope, ~object open~ reads them back
 and prints the datum. A bare envelope, a plaintext file or a file of another
 version is refused rather than read, so the two commands do not stand in for
-each other. Expiry, keyring, key id, KDF and open policy options work as they do
-for ~object encrypt~ and ~object decrypt~. The format and its API are in
+each other. The file is written through a temporary file and renamed, created
+with mode =0600=: it holds a credential, so only its owner can read it whatever
+the umask says, and a seal that fails leaves the previous file where it was.
+Expiry, keyring, key id, KDF and open policy options work as they do for
+~object encrypt~ and ~object decrypt~. The format and its API are in
 [[file:sealing.org::#sealed-files][Sealed files on disk]].
 
 ** Passwords

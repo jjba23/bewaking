@@ -346,7 +346,11 @@
 (define (parse-phc-parameters field)
   "Parse a PHC parameter field such as @code{m=65536,t=3,p=1} into an alist of
    @code{m}, @code{t} and @code{p}, or #f when it is incomplete, repeated or
-   malformed."
+   malformed.
+
+   Zero is not a usable value for any of the three: a hash recording one is a
+   hash this library cannot honour, and saying so here is what makes
+   `password-hash?' answer #f instead of `verify-password' raising."
   (let loop ((parts (string-split field #\,)) (parameters '()))
     (if (null? parts)
         (let ((memory (assoc-ref parameters 'm))
@@ -364,7 +368,7 @@
                                        (string-length part)))))
                 (if (and value
                          (integer? value)
-                         (>= value 0)
+                         (>= value 1)
                          (memq name '(m t p))
                          (not (assoc name parameters)))
                     (loop (cdr parts) (acons name value parameters))
@@ -373,7 +377,12 @@
 (define (parse-password-hash value)
   "Return an alist describing the Argon2id PHC string @var{value}, or #f when
    it is not one. The alist holds @code{memory-kib}, @code{iterations},
-   @code{parallelism}, @code{salt} and @code{hash}."
+   @code{parallelism}, @code{salt} and @code{hash}.
+
+   The recorded cost is also checked against what Argon2id can honour — at least
+   one pass, at least one lane, and at least 8 KiB of memory per lane — so a
+   hash that arrived from untrusted storage is answered with #f rather than
+   reaching a derivation that raises."
   (and (string? value)
        (string-prefix? password-hash-prefix value)
        (let ((parts (string-split
@@ -389,6 +398,8 @@
                      hash
                      (>= (bytevector-length salt) 8)
                      (>= (bytevector-length hash) 16)
+                     (>= (assoc-ref parameters 'm)
+                         (* 8 (assoc-ref parameters 'p)))
                      (list (cons 'memory-kib (assoc-ref parameters 'm))
                            (cons 'iterations (assoc-ref parameters 't))
                            (cons 'parallelism (assoc-ref parameters 'p))

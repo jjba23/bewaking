@@ -147,6 +147,27 @@
                    #:hash (fast-hash "same")
                    #:max-iterations 0))
 
+(define (out-of-range-hash memory iterations parallelism)
+  ;; A PHC string whose recorded cost the derivation cannot honour. The salt
+  ;; and the digest are well-formed: only the parameters are nonsense, which is
+  ;; the case a verifier meets when storage or a client sends one.
+  (string-append "$argon2id$v=19$m=" (number->string memory)
+                 ",t=" (number->string iterations)
+                 ",p=" (number->string parallelism)
+                 "$c2FsdHNhbHRzYWx0c2FsdA"
+                 "$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaA"))
+
+(define (out-of-range-hash-refused?)
+  ;; Both the predicate and the verifier answer #f: a hash this library cannot
+  ;; honour is not a hash it acts on, and a verifier must not raise where its
+  ;; contract says "no".
+  (and (not (password-hash? (out-of-range-hash 0 0 0)))
+       (not (verify-password #:password "x"
+                             #:hash (out-of-range-hash 0 0 0)))
+       (not (password-hash? (out-of-range-hash 4 1 1)))
+       (not (verify-password #:password "x"
+                             #:hash (out-of-range-hash 4 1 1)))))
+
 (define hashing-suite
   (suite "Password hashing"
          (test "hash-password and verify-password"
@@ -171,7 +192,9 @@
                (assert-false (memory-ceiling-refuses?)
                              #:name "a recorded memory cost above the ceiling is refused")
                (assert-false (iteration-ceiling-refuses?)
-                             #:name "a recorded pass count above the ceiling is refused"))))
+                             #:name "a recorded pass count above the ceiling is refused")
+               (assert-true (out-of-range-hash-refused?)
+                            #:name "parameters the derivation cannot honour make a hash unverifiable rather than an error"))))
 
 
 (define label-suite

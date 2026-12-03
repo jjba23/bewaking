@@ -15,8 +15,15 @@ permissions:
 jobs:
   byggsteg:
     name: 🧱 Byggsteg
-    uses: jjba23/byggsteg-github/.github/workflows/byggsteg.yml@trunk
+    # Pinned to the commit that v0.1.2 names, rather than to a branch or a tag
+    # that can move under the run: this workflow hands over the bridge's
+    # credentials, so what it runs has to be what it was reviewed as.
+    uses: jjba23/byggsteg-github/.github/workflows/byggsteg.yml@4c6dc1329555d4f3dec5af7b9cca857412430ad6
     with:
       tasks: maak-test maak-deploy
       timeout-minutes: 60
-    secrets: inherit
+    # Named one by one rather than `secrets: inherit': a secret added to this
+    # repository later is not handed to the workflow without a line here.
+    secrets:
+      BYGGSTEG_EMAIL: ${{ secrets.BYGGSTEG_EMAIL }}
+      BYGGSTEG_PASSWORD: ${{ secrets.BYGGSTEG_PASSWORD }}

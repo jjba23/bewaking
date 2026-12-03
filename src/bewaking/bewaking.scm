@@ -234,16 +234,24 @@ on every field, and returning either #t or #f representing validity status."
                  #:associated-data associated-data)))
 
 (define* (open-authenticated-body body encryption-key signing-key
-                                  #:key associated-data)
+                                  #:key associated-data
+                                  (max-memory-kib default-open-max-memory-kib)
+                                  (max-iterations default-open-max-iterations))
   "Reverse `seal-authenticated-body`, returning the original plaintext string.
 
    @var{associated-data} must be the envelope header the body was sealed with.
    The GCM tag is checked before anything is decrypted, so a wrong key, an
    altered body or an altered header all raise here without returning a
-   plaintext."
+   plaintext.
+
+   The cost the body records for its own derivation is bounded by
+   @var{max-memory-kib} and @var{max-iterations} before it is spent; see
+   `gcm-decrypt'."
   (let* ((garbled (utf8->string (gcm-decrypt body signing-key
                                              #:associated-data
-                                             associated-data)))
+                                             associated-data
+                                             #:max-memory-kib max-memory-kib
+                                             #:max-iterations max-iterations)))
          (inner (string-ungarble garbled)))
     (decrypt-payload inner encryption-key)))
 
@@ -325,7 +333,9 @@ on every field, and returning either #t or #f representing validity status."
    @code{created-at}, @code{expires-at} and @code{body}.
 
    Raises an error when the value is not a BWK3 envelope, or when its structure
-   is malformed. No other format version is understood."
+   is malformed. No other format version is understood. The key id is validated
+   here too: a label with whitespace or an empty one is not a header bewaking
+   could have written, so it is refused rather than reported."
   (unless (and (string? sealed)
                (string-prefix? (string-append seal-format-version ".") sealed))
     (error
@@ -334,6 +344,10 @@ on every field, and returning either #t or #f representing validity status."
   (let ((parts (string-split sealed #\.)))
     (unless (= (length parts) 5)
       (error (format #f "bewaking: malformed ~a envelope" seal-format-version)))
+    (unless (valid-key-id? (list-ref parts 1))
+      (error
+       (format #f "bewaking: malformed ~a envelope (key-id)"
+               seal-format-version)))
     (let ((created-at (string->number (list-ref parts 2))))
       (unless (integer? created-at)
         (error
@@ -578,7 +592,9 @@ on every field, and returning either #t or #f representing validity status."
 
 (define* (open-envelope #:key sealed encryption-key signing-key keyring
                         (enforce-expiry? #t) (now (current-time))
-                        max-age-seconds)
+                        max-age-seconds
+                        (max-kdf-memory-kib default-open-max-memory-kib)
+                        (max-kdf-iterations default-open-max-iterations))
   "Open a sealed envelope and return its plaintext string.
 
    The envelope is opened with AES-256-GCM, whose tag also covers the rotation
@@ -601,6 +617,14 @@ on every field, and returning either #t or #f representing validity status."
    #:key max-age-seconds: optional; reject envelopes created longer ago than this.
    #:key keyring:         optional alist of key id to key entry; the entry's
                          @code{not-before} / @code{not-after} window is enforced.
+   #:key max-kdf-memory-kib: the largest Argon2id memory cost an envelope may
+                         record and still be opened (default
+                         `default-open-max-memory-kib', 256 MiB). The derivation
+                         runs before the tag can be checked, so the cost is
+                         bounded first: this is what an untrusted token is
+                         allowed to make this process pay.
+   #:key max-kdf-iterations: the largest recorded Argon2id pass count (default
+                         `default-open-max-iterations', 16).
 
    Anything that is not a well-formed BWK3 envelope — an envelope of an earlier
    format version, a pre-versioning bare Base16 token, or arbitrary text — is
@@ -631,7 +655,9 @@ on every field, and returning either #t or #f representing validity status."
                ;; exists only once the metadata has proved authentic.
                (open-authenticated-body
                 body encryption signing
-                #:associated-data (string->utf8 (envelope-header info)))))
+                #:associated-data (string->utf8 (envelope-header info))
+                #:max-memory-kib max-kdf-memory-kib
+                #:max-iterations max-kdf-iterations)))
            (lambda (key args) (refuse-unreadable-envelope)))))
     (check-envelope-freshness info enforce-expiry? now max-age-seconds)
     plaintext))
@@ -728,6 +754,8 @@ on every field, and returning either #t or #f representing validity status."
 (define* (unsafe-decrypt-token #:key token encryption-key signing-key
                                keyring
                                (enforce-expiry? #t) max-age-seconds
+                               (max-kdf-memory-kib default-open-max-memory-kib)
+                               (max-kdf-iterations default-open-max-iterations)
                                (now (current-time)))
   "Decodes and validates a secure token created by `generate-token`.
 
@@ -749,6 +777,10 @@ on every field, and returning either #t or #f representing validity status."
                         passed is rejected.
   #:key max-age-seconds: Optional rotation policy; reject envelopes sealed
                         longer ago than this.
+  #:key max-kdf-memory-kib: The largest Argon2id memory cost an incoming token
+                        may record (default `default-open-max-memory-kib').
+  #:key max-kdf-iterations: The largest recorded Argon2id pass count (default
+                        `default-open-max-iterations').
   #:key now:            Current Unix timestamp, for deterministic checks.
 
   #:returns: A parsed association list representing the token's payload if
@@ -768,6 +800,10 @@ on every field, and returning either #t or #f representing validity status."
                                            #:keyring keyring
                                            #:enforce-expiry? enforce-expiry?
                                            #:max-age-seconds max-age-seconds
+                                           #:max-kdf-memory-kib
+                                           max-kdf-memory-kib
+                                           #:max-kdf-iterations
+                                           max-kdf-iterations
                                            #:now now))
          ;; Check if decryption produced any output. An empty string often
          ;; indicates a decryption failure (e.g., wrong key).
@@ -784,6 +820,8 @@ on every field, and returning either #t or #f representing validity status."
 
 (define* (decrypt-token #:key token encryption-key signing-key keyring
                         (enforce-expiry? #t) max-age-seconds
+                        (max-kdf-memory-kib default-open-max-memory-kib)
+                        (max-kdf-iterations default-open-max-iterations)
                         (now (current-time)))
   "Safely attempts to decrypt a given token.
    This function acts as a wrapper around `unsafe-decrypt-token`,
@@ -797,6 +835,10 @@ on every field, and returning either #t or #f representing validity status."
      keyring: (Optional) alist of key-id -> key entry for key rotation.
      enforce-expiry?: (Optional) when #t (the default) expired envelopes are rejected.
      max-age-seconds: (Optional) reject envelopes sealed longer ago than this.
+     max-kdf-memory-kib: (Optional) the largest Argon2id memory cost an incoming
+                  token may record; the derivation runs before the tag can be
+                  checked, so this bounds what a crafted token can cost.
+     max-kdf-iterations: (Optional) the largest recorded Argon2id pass count.
 
    Returns:
      The decrypted token payload if successful, otherwise `#f`
@@ -809,6 +851,8 @@ on every field, and returning either #t or #f representing validity status."
                            #:keyring keyring
                            #:enforce-expiry? enforce-expiry?
                            #:max-age-seconds max-age-seconds
+                           #:max-kdf-memory-kib max-kdf-memory-kib
+                           #:max-kdf-iterations max-kdf-iterations
                            #:now now))
    (lambda (key args)
      (format (current-error-port) "error decrypting token: ~a~%"
@@ -938,6 +982,8 @@ on every field, and returning either #t or #f representing validity status."
 (define* (unsafe-decrypt-object #:key object encryption-key signing-key
                                 keyring
                                 (enforce-expiry? #t) max-age-seconds
+                                (max-kdf-memory-kib default-open-max-memory-kib)
+                                (max-kdf-iterations default-open-max-iterations)
                                 (now (current-time)))
   "Reopen a string produced by `unsafe-encrypt-object`, returning the original
    Scheme datum. The envelope's authentication tag is checked as it is opened,
@@ -954,6 +1000,11 @@ on every field, and returning either #t or #f representing validity status."
                  has passed is rejected.
    #:key max-age-seconds: Optional rotation policy; reject objects sealed longer
                  ago than this.
+   #:key max-kdf-memory-kib: The largest Argon2id memory cost the sealed data
+                 may record and still be opened (default
+                 `default-open-max-memory-kib').
+   #:key max-kdf-iterations: The largest recorded Argon2id pass count (default
+                 `default-open-max-iterations').
    #:key now: Current Unix timestamp, for deterministic checks.
    #:returns: The original Scheme datum."
   (unless object
@@ -968,6 +1019,10 @@ on every field, and returning either #t or #f representing validity status."
                                            #:keyring keyring
                                            #:enforce-expiry? enforce-expiry?
                                            #:max-age-seconds max-age-seconds
+                                           #:max-kdf-memory-kib
+                                           max-kdf-memory-kib
+                                           #:max-kdf-iterations
+                                           max-kdf-iterations
                                            #:now now))
          (_ (if (string-null? decrypted-payload)
                 (error
@@ -984,6 +1039,8 @@ on every field, and returning either #t or #f representing validity status."
 (define* (decrypt-object #:key object encryption-key signing-key
                          keyring
                          (enforce-expiry? #t) max-age-seconds
+                         (max-kdf-memory-kib default-open-max-memory-kib)
+                         (max-kdf-iterations default-open-max-iterations)
                          (now (current-time)))
   "Safely reopen a string produced by `encrypt-object`. Wraps
    `unsafe-decrypt-object`, catching errors and returning #f instead of raising.
@@ -997,6 +1054,8 @@ on every field, and returning either #t or #f representing validity status."
                             #:keyring keyring
                             #:enforce-expiry? enforce-expiry?
                             #:max-age-seconds max-age-seconds
+                            #:max-kdf-memory-kib max-kdf-memory-kib
+                            #:max-kdf-iterations max-kdf-iterations
                             #:now now))
    (lambda (key args)
      (format (current-error-port) "error decrypting object: ~a~%"
