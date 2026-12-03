@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        0.5.21
+Version:        0.6.0
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,14 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Thu Dec 03 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.6.0
+- `bewaking keygen` generates a deployment's keys: 32 random bytes from the
+  system CSPRNG, printed as 64 lowercase hexadecimal characters. Standard output
+  is used only when it is a terminal, so a redirect into a log is refused rather
+  than obeyed; `--out` writes the file with mode 0600 and refuses a path that
+  already exists. The quick start and the key advice generate their keys with it
+  now instead of suggesting a UUID, which is 122 bits of a shape designed for
+  uniqueness rather than for secrets.
 * Wed Dec 02 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.5.21
 - The channel is pinned at jointhefreeworld 2.0.10, which carries guile-dokgen 0.23.8: a reference page asks for its manual's index once for the page rather than once per definition.
 * Wed Dec 02 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.5.20

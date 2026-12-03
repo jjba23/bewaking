@@ -19,7 +19,7 @@
 
 stdenv.mkDerivation {
   pname = "guile-bewaking";
-  version = "0.5.21";
+  version = "0.6.0";
 
   src = ./.;
 
