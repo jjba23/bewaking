@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        0.7.0
+Version:        0.8.0
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,19 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Thu Dec 03 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.8.0
+- The format used to exist in the code and in prose spread over four pages, with
+  nothing an implementation could be checked against. `docs/wire.org` now
+  specifies the bytes of every layer — the sealed file, the BWK3 envelope, the
+  authenticated body, the garble, the inner seal and the payload — and
+  `resources/vectors/bwk3-vectors.json` records three envelopes, one token and one
+  sealed file byte for byte.
+  
+  Every vector was produced by this implementation and then opened by one written
+  from the document alone, using OpenSSL's primitives through Python's
+  `cryptography`, so they are a conformance test rather than a snapshot. A new
+  suite reproduces each vector from its recorded inputs, opens it back to the
+  recorded plaintext, and refuses every one whose tag is altered.
 * Thu Dec 03 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.7.0
 - `encrypt-object` already sealed any datum, but a deployment keeping one in a
   file had to redirect the envelope somewhere and strip the newline back off when
