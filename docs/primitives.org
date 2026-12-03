@@ -122,4 +122,8 @@ Python's =cryptography=, and can be regenerated with ~openssl kdf~
 format is checked byte-for-byte against =cryptography='s ~AESGCM~, under both
 derivations, and the Argon2id derivation against the RFC 9106 test vector.
 
+The layers above composed into an envelope are pinned by the known-answer
+vectors in [[file:../resources/vectors/bwk3-vectors.json][resources/vectors]],
+specified in [[file:wire.org][Wire format specification]].
+
 ----------------

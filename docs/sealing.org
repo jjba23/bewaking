@@ -141,6 +141,11 @@ also carries *rotation metadata*:
 BWK3.<key-id>.<created-at>.<expires-at>.<body>
 #+end_src
 
+This page explains what the envelope is *for*. The bytes of every layer — the
+body, the garble, the inner seal and the payload — are specified in
+[[file:wire.org][Wire format specification]], which is what another
+implementation would follow.
+
 - =BWK3=: the *format version tag*. It leaves room for the format to evolve,
   and says which integrity mechanism the envelope uses.
 - =<key-id>=: a short label identifying which key sealed the data (default

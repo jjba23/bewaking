@@ -1,0 +1,334 @@
+#+title: Wire format specification
+#+author: Josep Bigorra
+#+email: jjbigorra@gmail.com
+#+options: toc:nil
+#+language: en
+
+[[file:index.org][Documentation index]]
+
+* Scope and conformance
+:PROPERTIES:
+:CUSTOM_ID: scope-and-conformance
+:END:
+
+This document specifies the bytes bewaking writes and reads: the sealed file,
+the =BWK3= envelope, the authenticated body, the garbled inner seal, and the
+payload the two seals carry. It is normative. Where it and the code disagree,
+that is a bug in one of them, and the vectors in
+[[file:../resources/vectors/bwk3-vectors.json][resources/vectors]] are what
+decide.
+
+The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
+
+What this document does not specify is how a *datum* is turned into text: that
+is the host language's writer. For tokens the text is pinned below and in the
+vectors, so an implementation can interoperate without porting Guile's ~write~.
+
+* Notation
+:PROPERTIES:
+:CUSTOM_ID: notation
+:END:
+
+- Byte strings are written as hexadecimal, two digits per byte, lowercase.
+- ~a || b~ is concatenation; ~u32be~ is a four-byte big-endian unsigned integer.
+- ~floor(n/2)~ is integer division of a non-negative integer.
+- *Base16*: lowercase ~0123456789abcdef~, two digits per byte, no prefix, no
+  separators, no padding, no whitespace.
+- *Base64*: the standard alphabet ~A-Za-z0-9+/~ with =~= padding to a multiple
+  of four, one line, no whitespace (RFC 4648, section 4).
+- A *key* is a string. Its bytes are its UTF-8 encoding, and every derivation
+  below takes those bytes as the password. The example keys are ASCII, so their
+  bytes are the characters.
+- Timestamps are Unix seconds in decimal ASCII, with no sign and no leading
+  zeros.
+
+* The sealed file
+:PROPERTIES:
+:CUSTOM_ID: the-sealed-file
+:END:
+
+The outermost form, and the only one a file may hold:
+
+#+begin_src text
+bewaking-sealed 1
+<envelope>
+#+end_src
+
+- the header is the literal ASCII line =bewaking-sealed 1=: the magic word, one
+  space, and the *file format version* =1=;
+- the second line is one whole envelope (the next section);
+- a writer MUST end the file with exactly one newline after the envelope.
+
+A reader MUST accept a file whose final newline is missing, whose lines end in a
+carriage return, or that ends in further whitespace, because editors add and
+drop those. It MUST reject a file that is anything other than exactly one
+header line and one body line: a bare envelope, a plaintext datum, an unknown
+file version, a header with no body, leading blank lines and trailing junk are
+all errors. A reader MUST NOT fall back to another shape.
+
+* The envelope
+:PROPERTIES:
+:CUSTOM_ID: the-envelope
+:END:
+
+#+begin_src text
+BWK3.<key-id>.<created-at>.<expires-at>.<body>
+#+end_src
+
+An envelope is ASCII text with exactly five dot-separated fields. The body is
+Base16 and therefore contains no dot, so splitting on =.= is unambiguous.
+
+- =BWK3=, the *envelope format version*. A reader MUST reject any other version
+  tag. There is no negotiation, no downgrade and no auto-detection: the version
+  is checked before anything else is parsed.
+- =<key-id>=, a non-empty label with no dot and no whitespace, naming the key
+  pair the sealer used. It is not secret; it is what makes rotation possible.
+- =<created-at>=, the sealing time as a timestamp.
+- =<expires-at>=, the time after which the envelope MUST NOT be opened, or =-=
+  when it never expires.
+- =<body>=, the authenticated body, Base16 (below).
+
+The *header* is everything before the last dot — all four text fields with
+their dots, for example =BWK3.2026a.1800000000.1800086400=. Its ASCII bytes are
+the associated data of the body's cipher, so the header is covered by the same
+tag as the ciphertext. A reader MUST authenticate the header bytes as they
+appear in the envelope it was given, never a re-rendering it built itself.
+
+* Layer 1: the authenticated body
+:PROPERTIES:
+:CUSTOM_ID: layer-1-the-authenticated-body
+:END:
+
+The body is Base16 of:
+
+#+begin_src text
+kdf-id(1) [parameters(12)] salt(16) nonce(12) ciphertext(n) tag(16)
+#+end_src
+
+| kdf-id | derivation          | parameters                              |
+|--------+---------------------+-----------------------------------------|
+| =1=    | PBKDF2-HMAC-SHA256  | none                                    |
+| =2=    | Argon2id            | ~m~ (u32be), ~t~ (u32be), ~p~ (u32be)   |
+
+The cipher key is 32 bytes, derived from the *signing* key:
+
+- kdf-id =1=: ~PBKDF2-HMAC-SHA256(utf8(signing-key), salt, iterations =
+  10000, dkLen = 32)~. The iteration count is fixed: the format has no field
+  for another value, and changing it would need a new kdf-id.
+- kdf-id =2=: ~Argon2id~ version =0x13= (19), password ~utf8(signing-key)~,
+  salt, secret empty, associated data empty, memory ~m~ KiB, ~t~ passes, ~p~
+  lanes, output 32 bytes.
+
+The cipher is AES-256-GCM with the 12-byte nonce and the 16-byte tag, and its
+associated data is the envelope header bytes. Its plaintext is the garbled inner
+seal (next section), which is ASCII, so it needs no padding.
+
+Salt and nonce MUST be fresh random bytes for every envelope. A nonce MUST never
+repeat under one key; a repeat is the one mistake that breaks AES-GCM outright.
+
+* Layer 2: the garbled inner seal
+:PROPERTIES:
+:CUSTOM_ID: layer-2-the-garbled-inner-seal
+:END:
+
+The plaintext recovered from the body is the inner seal, reversed in halves.
+Garbling a string ~s~ of ~n~ characters:
+
+#+begin_src text
+mid    = floor(n / 2)
+first  = s[0 .. mid)
+second = s[mid .. n)
+garble(s) = reverse(second) || reverse(first)
+#+end_src
+
+So ~"abcdefg"~ becomes ~"gfedcba"~, and ~"hello world"~ becomes
+~"dlrow olleh"~. Ungarbling recovers ~first~ and ~second~ from the two halves of
+the garbled string and concatenates them in the original order.
+
+The inner seal is Base64, so it is ASCII: characters and bytes are the same
+thing here, and an implementation MAY operate on bytes throughout.
+
+* Layer 3: the inner seal
+:PROPERTIES:
+:CUSTOM_ID: layer-3-the-inner-seal
+:END:
+
+The ungarbled text is Base64 of one of two layouts, chosen by its first eight
+bytes:
+
+#+begin_src text
+PBKDF2   "Salted__" salt(8)                      ciphertext
+Argon2id "Argon2id" salt(16) m(4) t(4) p(4)      ciphertext
+#+end_src
+
+The first layout is byte for byte what ~openssl enc -aes256 -pbkdf2 -a -A~
+produces, which is why it cannot carry parameters. Its key material is
+
+#+begin_src text
+PBKDF2-HMAC-SHA256(utf8(encryption-key), salt, iterations = 10000, dkLen = 48)
+#+end_src
+
+The second layout records its own Argon2id parameters, in the same encoding as
+the authenticated body, and derives
+
+#+begin_src text
+Argon2id version 0x13, password = utf8(encryption-key), salt, dkLen = 48
+#+end_src
+
+In both cases the first 32 bytes of the key material are the AES-256 key and the
+next 16 are the CBC IV. The ciphertext is AES-256-CBC over the payload with
+PKCS#7 padding, so it is always a whole number of blocks and always carries at
+least one padding byte — even for an empty payload.
+
+The *encryption* key is used here and the *signing* key above; the two MUST be
+different values, because a reader of one layer must not learn the other.
+
+* Layer 4: the payload
+:PROPERTIES:
+:CUSTOM_ID: layer-4-the-payload
+:END:
+
+The plaintext of the inner seal is the payload string. bewaking puts a Scheme
+datum there as:
+
+#+begin_src text
+Base64(write(datum))
+#+end_src
+
+That is: the datum's textual serialization, then Base64 over those ASCII bytes,
+then that text is what the inner seal encrypts. The serialization is the host
+language's: for bewaking it is Guile's ~write~, so strings are quoted with =~"~=,
+symbols are bare, and lists are parenthesised. An implementation that only
+needs to *seal* data may put any ASCII string here; opening returns the string,
+and the datum is readable only if the serialization is understood.
+
+Note that the payload is double-encoded: the datum text is Base64'd, and the
+result is encrypted, and the ciphertext is Base16'd inside the envelope. Every
+layer keeps its output printable, which is what lets an envelope travel in a
+cookie, a header, a URL-safe body or a file.
+
+** The token payload
+:PROPERTIES:
+:CUSTOM_ID: the-token-payload
+:END:
+
+A token's datum is one list of pairs, in this order, and the order matters for
+byte equality:
+
+#+begin_src scheme
+((token-type . bewaking-token)
+ (token-id . "123e4567-e89b-12d3-a456-426655440000")
+ (token-created-at . 1800000000)
+ (token-expires-at . 1800003600)
+ (owner-id . "owner-1")
+ (owner-email . "joe@example.com")
+ (owner-name . "Joe")
+ (owner-permissions read write))
+#+end_src
+
+| field               | value                                                       |
+|---------------------+-------------------------------------------------------------|
+| ~token-type~        | the symbol ~bewaking-token~                                 |
+| ~token-id~          | a UUID string                                               |
+| ~token-created-at~  | integer, Unix seconds                                       |
+| ~token-expires-at~  | integer, Unix seconds                                       |
+| ~owner-id~          | string                                                      |
+| ~owner-email~       | string, possibly empty                                      |
+| ~owner-name~        | string, possibly empty                                      |
+| ~owner-permissions~ | a list of symbols, possibly empty                           |
+
+The envelope's =expires-at= and the payload's ~token-expires-at~ are different
+things: the first says when the *envelope* may no longer be opened, the second
+when the *token* is stale. A token may carry both, one or neither.
+
+* Opening
+:PROPERTIES:
+:CUSTOM_ID: opening
+:END:
+
+An opener MUST:
+
+1. reject any input that is not exactly a =BWK3= envelope;
+2. parse the header, and use its bytes as the associated data;
+3. derive the body key and check the tag — a failure MUST return no plaintext;
+4. only after the tag is accepted, enforce the expiry it was asked to enforce;
+5. ungarly, Base64-decode, derive the inner key and decrypt, checking the
+   PKCS#7 padding;
+6. Base64-decode the payload and parse it as a datum, if it wants the datum.
+
+Two behavioural requirements go with the format:
+
+- Every failure to *open* — an unknown key id, a retired key, a wrong key, an
+  altered header, an altered body — SHOULD produce one indistinguishable answer.
+  The key id travels in the clear, so a refusal that names it, or that fails
+  differently for an unknown id, lists the key ids a deployment configures. See
+  [[file:sealing.org::#a-refusal-does-not-enumerate-the-keyring][A refusal does
+  not enumerate the keyring]].
+- Expiry MAY be told apart, because it is only reached once the tag has proved
+  the envelope genuine, and an operator needs to know that live data merely went
+  stale.
+
+* Vectors
+:PROPERTIES:
+:CUSTOM_ID: vectors
+:END:
+
+[[file:../resources/vectors/bwk3-vectors.json][bwk3-vectors.json]] holds the
+known-answer vectors, in JSON so that any language can read them:
+
+| group         | what it pins                                                    |
+|---------------+-----------------------------------------------------------------|
+| ~envelopes~   | the whole pipeline for a given plaintext, key pair and header    |
+| ~tokens~      | the payload serialization as well as the envelope                |
+| ~sealedFiles~ | the two-line file form                                          |
+
+Each envelope vector records its inputs and its output:
+
+| field                    | meaning                                                      |
+|--------------------------+--------------------------------------------------------------|
+| ~plaintext~              | the payload string that goes into the inner seal             |
+| ~encryptionKey~          | the inner key                                                |
+| ~signingKey~             | the key that authenticates the body                          |
+| ~keyId~, ~createdAt~     | the header fields                                            |
+| ~expiresAt~              | the header's expiry, omitted when there is none              |
+| ~kdf~, ~kdfParameters~   | the derivation for *both* layers                             |
+| ~randomDraws~            | the three values a sealer drew, in order (below)             |
+| ~header~                 | the associated data, as it appears in the envelope            |
+| ~envelope~               | the expected bytes                                           |
+
+~randomDraws~ exists because sealing is randomised and a vector cannot be: the
+three entries are the inner seal's salt (8 or 16 bytes), the body's GCM salt (16
+bytes) and the GCM nonce (12 bytes), in the order bewaking draws them. A vector
+fixes them so that sealing is deterministic; real sealing MUST draw all three
+freshly. Everyone else should read them as the salts and nonce they are, not as
+a rule about how to generate them.
+
+The token vector adds ~ownerDetails~, ~now~, ~tokenValiditySeconds~ and
+~tokenId~ as inputs, and ~payloadText~, ~plaintextBase64~ and ~token~ as
+outputs, so an implementation can check its datum serialization without
+reimplementing the rest first. The sealed-file vector pairs an envelope with the
+exact file text.
+
+Every vector here was produced by this implementation and then opened by an
+independent implementation written from this document alone, using OpenSSL's
+primitives through Python's ~cryptography~. That is what makes them a
+conformance test rather than a snapshot of whatever the code did. The suite
+checks them on every run (~maak test~, see
+[[file:development.org::#testing][Testing]]); a change to the pipeline that
+leaves a vector unmatched fails there.
+
+* Versioning
+:PROPERTIES:
+:CUSTOM_ID: versioning
+:END:
+
+There are three versions, and they move independently:
+
+- the envelope tag =BWK3=, which announces the integrity mechanism;
+- the file format version =1=, which announces the two-line shape;
+- the per-layer headers ~Salted__~, ~Argon2id~ and the kdf-ids, which announce
+  the derivation inside the body and inside the inner seal.
+
+A change to any of them gets a new value, and a reader MUST reject a value it
+does not know. Nothing is negotiated: there is no algorithm field for an
+attacker to steer, and no path that retries with an older shape.

@@ -80,6 +80,12 @@ Current coverage includes:
   altered body all produce the identical message at the library and at the
   command line, with the identical exit code, and the message names neither the
   key id nor any key material.
+- the wire format vectors: every recorded envelope in
+  [[file:../resources/vectors/bwk3-vectors.json][resources/vectors]] is
+  reproduced byte for byte from its recorded inputs, opened back to its recorded
+  plaintext, and refused once its tag is altered; the token vector's payload
+  text and the sealed-file text are checked the same way, so
+  [[file:wire.org][the specification]] cannot drift from the code.
 
 ----------------
 

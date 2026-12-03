@@ -1,0 +1,70 @@
+{
+  "name": "bewaking BWK3 wire format vectors",
+  "version": 1,
+  "envelopes": [
+    {
+      "name": "bwk3-pbkdf2",
+      "plaintext": "a shared secret",
+      "encryptionKey": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "signingKey": "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f",
+      "keyId": "2026a",
+      "createdAt": 1800000000,
+      "expiresAt": 1800086400,
+      "kdf": "pbkdf2",
+      "randomDraws": ["0001020304050607", "101112131415161718191a1b1c1d1e1f", "202122232425262728292a2b"],
+      "header": "BWK3.2026a.1800000000.1800086400",
+      "envelope": "BWK3.2026a.1800000000.1800086400.01101112131415161718191a1b1c1d1e1f202122232425262728292a2b1c5d1c82c2dfc9e6d8a4af2952fb3471c846fb57a680fbacfee1251469eb6ba2ed84ed3a51168c7707b4b7e15e9b863797da2fbdcb1d28c17c007f2b"
+    },
+    {
+      "name": "bwk3-pbkdf2-no-expiry",
+      "plaintext": "",
+      "encryptionKey": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "signingKey": "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f",
+      "keyId": "default",
+      "createdAt": 0,
+      "kdf": "pbkdf2",
+      "randomDraws": ["ffffffffffffffff", "00000000000000000000000000000000", "000000000000000000000000"],
+      "header": "BWK3.default.0.-",
+      "envelope": "BWK3.default.0.-.0100000000000000000000000000000000000000000000000000000000f8c88326e45388bc36c0ab1c6737c9ffe0b71053443965037f752b8aebe81079f2c04250c30b0e40bf46f18c7ca05cbb1d4846260066be45ca3048e1"
+    },
+    {
+      "name": "bwk3-argon2id",
+      "plaintext": "argon2id vector",
+      "encryptionKey": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "signingKey": "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f",
+      "keyId": "2026a",
+      "createdAt": 1700000000,
+      "expiresAt": 1700003600,
+      "kdf": "argon2id",
+      "kdfParameters": {"memoryKib": 64, "iterations": 1, "parallelism": 1},
+      "randomDraws": ["a0a1a2a3a4a5a6a7a8a9aaabacadaeaf", "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf", "c0c1c2c3c4c5c6c7c8c9cacb"],
+      "header": "BWK3.2026a.1700000000.1700003600",
+      "envelope": "BWK3.2026a.1700000000.1700003600.02000000400000000100000001b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacb830dbfe36d6a05517abbfdbeb408d313900cda762cb0c174957e8e1f5a7fd347c734c39bb48d8f759610f48c1b1f5f2d6c8d77bbd9e086cb9c43baf74bf8e64dd3d51c244fa9801978419ae589d04e36be15fe2463920f56"
+    }
+  ],
+  "tokens": [
+    {
+      "name": "token-pbkdf2",
+      "ownerDetails": {"id": "owner-1", "email": "joe@example.com", "name": "Joe", "permissions": ["read", "write"]},
+      "now": 1800000000,
+      "tokenValiditySeconds": 3600,
+      "tokenId": "123e4567-e89b-12d3-a456-426655440000",
+      "encryptionKey": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "signingKey": "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f",
+      "keyId": "default",
+      "kdf": "pbkdf2",
+      "header": "BWK3.default.1800000000.-",
+      "randomDraws": ["0102030405060708", "1112131415161718191a1b1c1d1e1f20", "2122232425262728292a2b2c"],
+      "plaintextBase64": "KCh0b2tlbi10eXBlIC4gYmV3YWtpbmctdG9rZW4pICh0b2tlbi1pZCAuICIxMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2NTU0NDAwMDAiKSAodG9rZW4tY3JlYXRlZC1hdCAuIDE4MDAwMDAwMDApICh0b2tlbi1leHBpcmVzLWF0IC4gMTgwMDAwMzYwMCkgKG93bmVyLWlkIC4gIm93bmVyLTEiKSAob3duZXItZW1haWwgLiAiam9lQGV4YW1wbGUuY29tIikgKG93bmVyLW5hbWUgLiAiSm9lIikgKG93bmVyLXBlcm1pc3Npb25zIHJlYWQgd3JpdGUpKQ==",
+      "payloadText": "((token-type . bewaking-token) (token-id . \"123e4567-e89b-12d3-a456-426655440000\") (token-created-at . 1800000000) (token-expires-at . 1800003600) (owner-id . \"owner-1\") (owner-email . \"joe@example.com\") (owner-name . \"Joe\") (owner-permissions read write))",
+      "token": "BWK3.default.1800000000.-.011112131415161718191a1b1c1d1e1f202122232425262728292a2b2c89c542343999e7a1b9f9dda572e4fb57d7abc07d5088121cef418301636046a98fd8d4de162c26e6ec3e08aae903efa4191c3134e865249b8e9ff54754405a43d54e5b418e50068d1cb164d7c64ac087df8608ab3a38ca99ce23b2997ab83fa655a87a637832a2cc7b3e8a1693f9d366c7f5066c06b2cc060757eaa31672d8810515efb03427567f849b0a3e399a0fd6b8cf14e59cc40da635e0e0b93669d5d7564f950181c2eb9afecf559e04450a6292e5f316b27e7f46ec6bbf65bf5e27b6580e3d4482d0902481204345a69fed463cfc65058b214d0188282395f3b162aba1a39ab42ec2d6b9b1d2962e3b532f16e95154123f4bb6114455af6d3d597922edbbedec6969714dd079c883e8a9dbc9677b943981b652b38d490a4c752d983a36ad8fa7be309255e903a618f896f4d19f70de47a1698b9aebb68e18d6344abe9a456ec7aac2b86d07d49ecb328b0e2ddfd626febe072bbd2e6805d29ade4c94c1bd91b9aa8272152a04cadf68448bf38672531cb76cb0570b0149ce7589f41628488994e2a968fc930053cc845c4a050cf68475ac1ef4eb7a430bfef358a1a0ae951436308ab54ce5ac7631fda38c1866d9c35aaf85866cd3d20f769daca6e0d6ee1a7453574164a6bf5e56ebdbda1e9c0b4279f3bd9aabda9d9f2a9bdf9110806a20b5785f9beb6d5dabbd920e88c2315978edecc7bc8016ebf3c4"
+    }
+  ],
+  "sealedFiles": [
+    {
+      "name": "sealed-file-pbkdf2",
+      "envelope": "BWK3.2026a.1800000000.1800086400.01101112131415161718191a1b1c1d1e1f202122232425262728292a2b1c5d1c82c2dfc9e6d8a4af2952fb3471c846fb57a680fbacfee1251469eb6ba2ed84ed3a51168c7707b4b7e15e9b863797da2fbdcb1d28c17c007f2b",
+      "text": "bewaking-sealed 1\nBWK3.2026a.1800000000.1800086400.01101112131415161718191a1b1c1d1e1f202122232425262728292a2b1c5d1c82c2dfc9e6d8a4af2952fb3471c846fb57a680fbacfee1251469eb6ba2ed84ed3a51168c7707b4b7e15e9b863797da2fbdcb1d28c17c007f2b\n"
+    }
+  ]
+}

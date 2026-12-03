@@ -124,25 +124,26 @@ the obfuscation.
 
 ## Contributions that would move the needle
 
-1. **The wire specification and the vectors.** A document plus a small vector file
-   is the highest value per hour here: it converts the code into a format, and a
-   format is what another language can implement. Everything else gets easier after.
-2. **Rehash on verify.** Small, self-contained, security-relevant, and testable
+1. **Rehash on verify.** Small, self-contained, security-relevant, and testable
    against the existing password spec.
-3. **Typed conditions.** A handful of `define-condition-type` forms and one rule —
+2. **Typed conditions.** A handful of `define-condition-type` forms and one rule —
    keep refusals indistinguishable, keep expiry distinct — improves every caller.
-4. **`kdf calibrate` and published numbers.** Cheap, and it is the difference
+3. **`kdf calibrate` and published numbers.** Cheap, and it is the difference
    between a default defended by convention and one defended by measurement.
-5. **Keyring management in the CLI.** `keygen` and a quick start built on it are
+4. **Keyring management in the CLI.** `keygen` and a quick start built on it are
    in; adding a key to a keyring file, and retiring one, is still done by hand.
-6. **Revocation.** The design note is worth more than the patch: options, cost, and
+5. **Revocation.** The design note is worth more than the patch: options, cost, and
    what it does to the stateless property, decided in the open.
+6. **An implementation in another language.** The wire specification and its
+   vectors now exist, so the next step is the one they were written for: a second
+   implementation that agrees with this one, which is what turns a format into an
+   ecosystem.
 
 ## Compared to related projects
 
 | Project | What it is | Where bewaking differs |
 | --- | --- | --- |
-| PASETO | A versioned, purpose-separated token format with explicit protocol versions and cross-language implementations | `BWK3` has one version, no purpose field and no algorithm field; PASETO is the model for what bewaking's format could become once vectors exist |
+| PASETO | A versioned, purpose-separated token format with explicit protocol versions and cross-language implementations | `BWK3` has one version, no purpose field and no algorithm field; PASETO is the model for what bewaking's format could grow into now that a specification and vectors exist |
 | JWT / JOSE | JSON claims signed (JWS) or encrypted (JWE), with the algorithm chosen per token in a header | A JWS's claims are readable by anyone holding it, and its `alg` is attacker-steerable if a verifier trusts it; bewaking encrypts by default and has no algorithm to negotiate |
 | Fernet (Python `cryptography`) | A single-key, versioned token: AES-128-CBC plus HMAC-SHA256 with a timestamp, implemented in many languages | One key, no expiry semantics, 128-bit AES; bewaking separates encryption from signing, uses AES-256-GCM, and the expiry is inside the tag |
 | `itsdangerous` | Signed and encrypted serialisation for framework cookies | A serialiser with no envelope version, no key ring and no permission vocabulary; bewaking carries the ACL and answers `has-needed-permissions?` |
