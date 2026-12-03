@@ -8,11 +8,62 @@
 # CLI works straight from the repository without installation:
 #
 #   ./bin/bewaking help
+#   ./bin/bewaking keygen --out ./encryption.key
 #   ./bin/bewaking password generate --length 32
+#
+# It needs Guile with guile-gcrypt and guile-uuid on its load path. When they
+# are missing and this is a checkout (channels.scm and manifest.scm are beside
+# it), the CLI enters the project's pinned environment instead of failing with a
+# backtrace. BEWAKING_NO_SHELL=1 turns that off and asks for the report.
 
 set -euo pipefail
 
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
-exec guile -L "$here/src" \
-  -c '(exit ((@ (bewaking cli) run) (cdr (command-line))))' "$@"
+# The project's modules, from this checkout; packaging rewrites this to the
+# installed site directory, so keep the path quoted exactly as it is.
+load_path="$here/src"
+
+stderr_file="$(mktemp)"
+trap 'rm -f "$stderr_file"' EXIT
+
+status=0
+guile -L "$load_path" \
+  -c '(exit ((@ (bewaking cli) run) (cdr (command-line))))' "$@" 2>"$stderr_file" \
+  || status=$?
+
+if (( status == 0 )); then
+  cat "$stderr_file" >&2
+  exit 0
+fi
+
+# A missing dependency is the environment's failure, not the command's, and a
+# Guile backtrace says nothing to somebody who just wants a key. Everything else
+# keeps its own diagnostics: those are the command's answer.
+if ! grep -q 'no code for module' "$stderr_file"; then
+  cat "$stderr_file" >&2
+  exit "$status"
+fi
+
+printf '%s\n' "bewaking: Guile's load path here is missing guile-gcrypt, guile-uuid, or both." >&2
+printf '%s\n' "The command needs the project's environment; see docs/installation.org." >&2
+
+if [[ -z "${BEWAKING_NO_SHELL:-}" ]] && command -v guix >/dev/null 2>&1 \
+   && [[ -f "$here/channels.scm" && -f "$here/manifest.scm" ]]; then
+  printf '%s\n' "Entering it with guix time-machine; the first run can take a while." >&2
+  self="$here/bin/$(basename -- "$0")"
+  [[ -x "$self" ]] || self="$0"
+  rm -f "$stderr_file"
+  trap - EXIT
+  # BEWAKING_NO_SHELL keeps a broken environment from entering itself twice: if
+  # the shell comes up without the modules, the copy inside reports instead.
+  exec env BEWAKING_NO_SHELL=1 \
+    guix time-machine --channels="$here/channels.scm" \
+         -- shell -m "$here/manifest.scm" -- "$self" "$@"
+fi
+
+printf '%s\n' "Run it inside that environment, for example:" >&2
+printf '  guix time-machine -C channels.scm -- shell -m manifest.scm -- %s %s\n' \
+  "$0" "$*" >&2
+printf '%s\n' "or install the dependencies and put src/ on GUILE_LOAD_PATH." >&2
+exit 1

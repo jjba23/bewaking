@@ -166,6 +166,23 @@ channel revision recorded by the project:
 guix time-machine -C channels.scm -- shell -m manifest.scm
 #+end_src
 
+** Running from a checkout
+:PROPERTIES:
+:CUSTOM_ID: running-from-a-checkout
+:END:
+
+The full environment, pinned to the channels this repository names:
+
+#+begin_src shell
+guix time-machine -C channels.scm -- shell -m manifest.scm
+#+end_src
+
+=bin/bewaking= enters that environment by itself when the dependencies are not
+on the load path, so the CLI works from a plain shell in the checkout without
+the command above. The first run builds the environment and says so; set
+=BEWAKING_NO_SHELL=1= to have the launcher report the missing dependency
+instead of entering anything.
+
 ** Minimal runtime environment
 :PROPERTIES:
 :CUSTOM_ID: minimal-runtime-environment

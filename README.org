@@ -48,7 +48,8 @@ https://jointhefreeworld.org/api-docs/bewaking/index.html
 
 #+begin_src shell
 # A key is 32 random bytes: generate each one, keep the two different, and
-# never print them into a log.
+# never print them into a log. The first run enters the pinned Guix environment
+# and says so; a packaged install needs nothing.
 ./bin/bewaking keygen --out ./encryption.key
 ./bin/bewaking keygen --out ./signing.key
 #+end_src

@@ -16,13 +16,21 @@ objects and passwords can be produced and opened straight from the shell. It is
 a thin wrapper around the same modules, so anything the library can do is
 available here too.
 
-The CLI must run with the project's dependencies on the load path, either from
-inside a Guix development shell (see [[file:installation.org::#installation][Installation]]) or with =src= on
-~GUILE_LOAD_PATH=:
+The CLI needs Guile with =guile-gcrypt= and =guile-uuid= on its load path. Inside
+a checkout it does not make you arrange that: if the dependencies are missing
+and Guix is available, =bin/bewaking= enters the project's pinned environment
+(~channels.scm~ and ~manifest.scm~ beside it) and runs the command there,
+saying so on standard error:
 
 #+begin_src shell
 ./bin/bewaking help
 #+end_src
+
+The first such run builds that environment, so it can take a while; later runs
+are cached. =BEWAKING_NO_SHELL=1= turns the step off and makes the launcher
+report the missing dependency instead, which is what a broken environment
+needs, and what the test suite exercises. A packaged install has its modules
+where Guile looks already, so the launcher runs the command directly:
 
 ** Keys
 :PROPERTIES:

@@ -576,6 +576,67 @@
            (and (zero? decrypt-status)
                 (if (string-contains output "owner-id") #t #f))))))
 
+;; The launcher is the first thing a new reader runs, and the machine it runs on
+;; may not have the dependencies on the load path. A fake `guile' on PATH makes
+;; that deterministic: the real one's backtrace and the real load path differ by
+;; machine, the launcher's decision about them does not.
+
+(define (fake-guile-directory script)
+  "Create a directory holding an executable @code{guile} that runs @var{script},
+   and return the directory."
+  (let ((directory (string-append "/tmp/bewaking-fake-guile-"
+                                  (number->string (getpid)) "-"
+                                  (number->string (random 1000000)))))
+    (mkdir directory)
+    (call-with-output-file (string-append directory "/guile")
+      (lambda (port) (display script port)))
+    (chmod (string-append directory "/guile") #o755)
+    directory))
+
+(define (run-launcher-under directory)
+  "Run the launcher with @var{directory}'s fake `guile' first on PATH, and
+   return (standard output and error . exit code)."
+  (let* ((port (open-input-pipe
+                (string-append "env PATH=\"" directory ":" (getenv "PATH")
+                               "\" BEWAKING_NO_SHELL=1 ./bin/bewaking help 2>&1")))
+         (output (get-string-all port))
+         ;; `close-pipe' hands back the raw wait status, which is why it is
+         ;; decoded: a command that exits 3 must be seen to exit 3 here.
+         (status (status:exit-val (close-pipe port))))
+    (cons output status)))
+
+(define (launcher-explains-a-missing-environment?)
+  ;; The dependency error is the environment's, so it is not replayed: what the
+  ;; caller gets is the dependency's name and the way out.
+  (let ((directory
+         (fake-guile-directory
+          "#!/bin/sh\n\
+echo 'Backtrace: REPLAYED-BACKTRACE' >&2\n\
+echo 'no code for module (gcrypt mac)' >&2\n\
+exit 1\n")))
+    (let ((result (run-launcher-under directory)))
+      (delete-file (string-append directory "/guile"))
+      (rmdir directory)
+      (and (not (zero? (cdr result)))
+           (if (string-contains (car result) "guile-gcrypt") #t #f)
+           (if (string-contains (car result) "manifest.scm") #t #f)
+           (if (string-contains (car result) "Backtrace") #f #t)))))
+
+(define (launcher-keeps-the-commands-own-failure?)
+  ;; Anything else keeps its own diagnostics and its own exit code: the
+  ;; launcher is a wrapper, not an error handler.
+  (let ((directory
+         (fake-guile-directory
+          "#!/bin/sh\n\
+echo 'REPLAYED-OWN-DIAGNOSTIC' >&2\n\
+exit 3\n")))
+    (let ((result (run-launcher-under directory)))
+      (delete-file (string-append directory "/guile"))
+      (rmdir directory)
+      (and (= 3 (cdr result))
+           (if (string-contains (car result) "REPLAYED-OWN-DIAGNOSTIC") #t #f)
+           (if (string-contains (car result) "guile-gcrypt") #f #t)))))
+
 (define cli-surface-suite
   (suite "CLI surface"
          (test "help, parallel Argon2id and environment keys"
@@ -584,7 +645,12 @@
                (assert-true (argon2id-parallelism-round-trip?)
                             #:name "--kdf-parallelism seals and opens an Argon2id token")
                (assert-true (env-keys-round-trip?)
-                            #:name "BEWAKING_ENCRYPTION_KEY and BEWAKING_SIGNING_KEY are picked up"))))
+                            #:name "BEWAKING_ENCRYPTION_KEY and BEWAKING_SIGNING_KEY are picked up"))
+         (test "the launcher explains a missing environment"
+               (assert-true (launcher-explains-a-missing-environment?)
+                            #:name "a missing guile-gcrypt is named, with the way out, and no backtrace")
+               (assert-true (launcher-keeps-the-commands-own-failure?)
+                            #:name "any other failure keeps its own message and exit code"))))
 
 ;; ====== Keys ======
 
