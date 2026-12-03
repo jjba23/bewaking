@@ -185,6 +185,24 @@ printf '%s' "$SEALED" \
 ;; => ((name . Joe) (score . 7))
 #+end_src
 
+A credential kept in a file is sealed as a *sealed file*, which names itself in
+a header line so nothing has to guess what it is:
+
+#+begin_src shell
+./bin/bewaking object seal --input creds.scm --out creds.sealed \
+  --encryption-key-file ./encryption.key --signing-key-file ./signing.key
+
+./bin/bewaking object open --input creds.sealed \
+  --encryption-key-file ./encryption.key --signing-key-file ./signing.key
+#+end_src
+
+~object seal~ writes the header and the envelope, ~object open~ reads them back
+and prints the datum. A bare envelope, a plaintext file or a file of another
+version is refused rather than read, so the two commands do not stand in for
+each other. Expiry, keyring, key id, KDF and open policy options work as they do
+for ~object encrypt~ and ~object decrypt~. The format and its API are in
+[[file:sealing.org::#sealed-files][Sealed files on disk]].
+
 ** Passwords
 :PROPERTIES:
 :CUSTOM_ID: passwords

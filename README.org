@@ -103,7 +103,7 @@ others where a topic continues:
 |----------+----------------|
 | [[file:docs/installation.org][Installation and dependencies]] | Every way to install, the complete dependency list and the OpenSSL wire format. |
 | [[file:docs/tokens.org][Tokens and payloads]] | What a token is, the double encryption pipeline, the payload fields and the token API. |
-| [[file:docs/sealing.org][Sealed envelopes and key rotation]] | The BWK3 format, authenticated metadata, reproducible sealing and rotation. |
+| [[file:docs/sealing.org][Sealed envelopes and key rotation]] | The BWK3 format, the on-disk sealed file, authenticated metadata, reproducible sealing and rotation. |
 | [[file:docs/cli.org][Command-line interface]] | Key generation, token, object and password commands, key sources and exit codes. |
 | [[file:docs/primitives.org][Cryptographic primitives]] | Base16/Base64, HMAC, PBKDF2, Argon2id, AES-GCM and OpenSSL interoperability. |
 | [[file:docs/passwords.org][Passwords]] | Strength scoring and generation, plus Argon2id PHC storage and verification. |

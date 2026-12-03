@@ -29,6 +29,8 @@ Usage:
   bewaking token inspect    [options]
   bewaking object encrypt   [options]
   bewaking object decrypt   [options]
+  bewaking object seal      [options]
+  bewaking object open      [options]
   bewaking password strength [PASSWORD]
   bewaking password generate [options]
   bewaking password hash     [options] [PASSWORD]
@@ -87,6 +89,16 @@ token inspect:
 object encrypt / object decrypt:
   --input FILE                  read the payload/sealed string from FILE
                                 (default: standard input)
+
+object seal / object open:
+  --input FILE                  seal: the payload datum (default: standard
+                                input); open: the sealed file (required)
+  --out FILE                    seal: where to write the sealed file (required)
+
+  These read and write the on-disk sealed file: a 'bewaking-sealed 1' header
+  line, then the envelope on the next line. A file without that header is
+  refused, so `object open` never guesses at a bare envelope or a plaintext
+  file. Expiry, rotation and KDF options work as they do for encrypt/decrypt.
 
 password strength:
   PASSWORD (positional) or one line on standard input
@@ -183,6 +195,23 @@ Examples:
    (lambda () (call-with-input-file file get-string-all))
    (lambda (key args)
      (cli-error "cannot read file '~a'" file))))
+
+(define (write-file file text)
+  "Write @var{text} to @var{file}, replacing what was there.
+
+   The text goes to a temporary file beside the destination and is renamed into
+   place, so a write that fails cannot leave a half-written file where a
+   credential used to be."
+  (let ((temporary (format #f "~a.new-~a" file (getpid))))
+    (call-with-error-handler
+     (lambda ()
+       (call-with-output-file temporary
+         (lambda (port) (display text port)))
+       (rename-file temporary file))
+     (lambda (key args)
+       (when (file-exists? temporary)
+         (delete-file temporary))
+       (cli-error "cannot write file '~a'" file)))))
 
 (define (read-file-datum file)
   "Read a single Scheme datum from @var{file}."
@@ -526,13 +555,69 @@ Examples:
                        (failure-detail
                         "(wrong keys, tampered, expired, or corrupt input?)")))))))
 
+(define (object-seal options)
+  (let ((out (opt options "out")))
+    (unless out
+      (cli-error "object seal: --out FILE is required"))
+    (let-values (((encryption-key signing-key keyring key-id)
+                  (require-keys options)))
+      (let-values (((ttl-seconds expires-at) (expiry-args options)))
+        (let* ((datum (if (opt options "input")
+                          (read-file-datum (opt options "input"))
+                          (read (current-input-port))))
+               (_ (when (eof-object? datum)
+                    (cli-error "object seal: no Scheme datum to seal")))
+               (sealed (attempt
+                        (lambda ()
+                          (unsafe-encrypt-object #:payload datum
+                                                 #:encryption-key
+                                                 encryption-key
+                                                 #:signing-key signing-key
+                                                 #:keyring keyring
+                                                 #:key-id key-id
+                                                 #:ttl-seconds ttl-seconds
+                                                 #:expires-at expires-at
+                                                 #:kdf (kdf-option
+                                                        options))))))
+          (if sealed
+              (write-file out (sealed-file-text #:sealed sealed))
+              (cli-error "failed to seal object ~a"
+                         (failure-detail "(check the keys and key id)"))))))))
+
+(define (object-open options)
+  (let ((file (opt options "input")))
+    (unless file
+      (cli-error "object open: --input FILE is required"))
+    (let-values (((encryption-key signing-key keyring key-id)
+                  (require-keys options)))
+      (let-values (((enforce-expiry? max-age-seconds)
+                    (open-policy-args options)))
+        (let* ((text (read-file file))
+               (datum (attempt
+                       (lambda ()
+                         (unsafe-decrypt-object
+                          #:object (sealed-file-envelope #:text text)
+                          #:encryption-key encryption-key
+                          #:signing-key signing-key
+                          #:keyring keyring
+                          #:enforce-expiry? enforce-expiry?
+                          #:max-age-seconds max-age-seconds)))))
+          (if datum
+              (begin (write datum) (newline))
+              (cli-error "failed to open object ~a"
+                         (failure-detail
+                          "(wrong keys, tampered, expired, or not a sealed file?)"))))))))
+
 (define (dispatch-object args)
   (when (null? args)
-    (cli-error "object: missing subcommand (encrypt or decrypt)"))
+    (cli-error
+     "object: missing subcommand (encrypt, decrypt, seal or open)"))
   (let-values (((options positionals) (parse-options (cdr args))))
     (case (string->symbol (car args))
       ((encrypt) (object-encrypt options))
       ((decrypt) (object-decrypt options))
+      ((seal) (object-seal options))
+      ((open) (object-open options))
       (else (cli-error "object: unknown subcommand '~a'" (car args))))))
 
 ;; ====== password command ======

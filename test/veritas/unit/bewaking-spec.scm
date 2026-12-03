@@ -1189,11 +1189,81 @@
                                       #:get-owner-details get-owner-details))
                             #:name "valid details produce a token string"))))
 
+;; ====== Sealed files ======
+;;
+;; The on-disk form names itself in a header line and keeps the envelope on one
+;; line after it.
+;;
+;;   bewaking-sealed 1
+;;   BWK3.<key-id>.<created-at>.<expires-at>.<body>
+;;
+;; The reader accepts the final newline an editor adds or drops, and refuses
+;; anything that is not exactly a header and one body: a bare envelope is not a
+;; sealed file, and nothing is auto-detected.
+
+(define (sealed-file-example)
+  (encrypt-object #:payload '((user . "joe") (password . "hunter2"))
+                  #:encryption-key some-valid-encryption-key
+                  #:signing-key some-valid-signing-key))
+
+(define (sealed-file-text-shape?)
+  (let ((sealed (sealed-file-example)))
+    (equal? (sealed-file-text #:sealed sealed)
+            (string-append "bewaking-sealed 1\n" sealed "\n"))))
+
+(define (sealed-file-round-trip?)
+  (let* ((sealed (sealed-file-example))
+         (text (sealed-file-text #:sealed sealed)))
+    (string=? (sealed-file-envelope #:text text) sealed)))
+
+(define (sealed-file-ignores-final-whitespace?)
+  (let* ((sealed (sealed-file-example))
+         (text (sealed-file-text #:sealed sealed))
+         (without-final-newline (substring text 0 (- (string-length text) 1)))
+         (with-extra-newlines (string-append text "\n\n"))
+         (with-carriage-returns (string-replace-substring text "\n" "\r\n")))
+    (and (string=? (sealed-file-envelope #:text without-final-newline) sealed)
+         (string=? (sealed-file-envelope #:text with-extra-newlines) sealed)
+         (string=? (sealed-file-envelope #:text with-carriage-returns)
+                   sealed))))
+
+(define (sealed-file-refused? text)
+  (raises? (lambda () (sealed-file-envelope #:text text))))
+
+(define (sealed-file-refusals-work?)
+  (let* ((sealed (sealed-file-example))
+         (text (sealed-file-text #:sealed sealed)))
+    (and (sealed-file-refused? sealed)
+         (sealed-file-refused? "")
+         (sealed-file-refused? "bewaking-sealed 1\n")
+         (sealed-file-refused? (string-append "bewaking-sealed 2\n" sealed "\n"))
+         (sealed-file-refused? (string-append text "another line\n")))))
+
+(define (sealed-file-refuses-non-envelope?)
+  (raises? (lambda () (sealed-file-text #:sealed "not-an-envelope"))))
+
+(define sealed-file-suite
+  (suite "Sealed files"
+         (test "the writer and the reader agree on one text form"
+               (assert-equal #:expect "1" #:got sealed-file-format-version
+                             #:name "the file format carries its own version")
+               (assert-true (sealed-file-text-shape?)
+                            #:name "a header line, the envelope on one line, one final newline")
+               (assert-true (sealed-file-round-trip?)
+                            #:name "the reader returns the envelope the writer wrote")
+               (assert-true (sealed-file-ignores-final-whitespace?)
+                            #:name "a missing, extra or carriage-returned final newline is the same file"))
+         (test "anything that is not exactly a sealed file is refused"
+               (assert-true (sealed-file-refusals-work?)
+                            #:name "a bare envelope, an unknown version, no body, trailing junk and empty text are refused")
+               (assert-true (sealed-file-refuses-non-envelope?)
+                            #:name "writing a value that is not an envelope is refused"))))
+
 (define (spec)
   (veritas-run generate-token-suite decode-token-suite lossless-token-suite
                garble-ungarble-string-suite has-needed-permissions-suite
                is-token-expired-suite token-helpers-suite
                generic-object-suite sealed-envelope-suite
                envelope-metadata-suite determinism-suite
-               payload-primitives-suite))
+               payload-primitives-suite sealed-file-suite))
 

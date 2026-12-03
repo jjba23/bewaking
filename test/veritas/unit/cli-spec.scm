@@ -306,6 +306,11 @@
                                   "bewaking keygen")
                                  #t)
                             #:name "help lists the keygen command")
+               (assert-true (and (string-contains
+                                  (cli-out (run-cli '("help")))
+                                  "object seal")
+                                 #t)
+                            #:name "help lists the object seal command")
                (assert-equal #:expect 0
                              #:got (cli-code (run-cli '("--version")))
                              #:name "version exits successfully")
@@ -654,7 +659,76 @@
                (assert-true (keygen-refuses-to-overwrite?)
                             #:name "an existing --out file is refused and left untouched"))))
 
+;; ====== Sealed files ======
+
+;; A sealed file is what a deployment keeps a credential in, so the commands
+;; that speak it have to write the header and read it back even when a shell or
+;; an editor has been at the trailing newline. They speak nothing else: a bare
+;; envelope is not a sealed file here, exactly as a plaintext datum is not.
+
+(define (write-datum-file path datum)
+  (call-with-output-file path (lambda (port) (write datum port))))
+
+(define (object-seal-open-round-trip?)
+  (let ((payload (temp-path))
+        (sealed (temp-path)))
+    (write-datum-file payload '((user . "joe") (score . 7)))
+    (let* ((sealed-result (run-cli (list "object" "seal"
+                                         "--input" payload
+                                         "--out" sealed
+                                         "--encryption-key" encryption-key
+                                         "--signing-key" signing-key)))
+           (text (file-contents sealed))
+           (opened (run-cli (list "object" "open" "--input" sealed
+                                  "--encryption-key" encryption-key
+                                  "--signing-key" signing-key))))
+      (delete-file payload)
+      (delete-file sealed)
+      (and (= 0 (cli-code sealed-result))
+           (string-null? (cli-out sealed-result))
+           (if (string-prefix? "bewaking-sealed 1\nBWK3." text) #t #f)
+           (= 0 (cli-code opened))
+           (if (string-contains (cli-out opened) "(user . \"joe\")") #t #f)
+           (if (string-contains (cli-out opened) "(score . 7)") #t #f)))))
+
+(define (object-open-refuses-a-bare-envelope?)
+  (let ((payload (temp-path))
+        (bare (temp-path)))
+    (write-datum-file payload '((a . 1)))
+    (let ((encrypted (run-cli (list "object" "encrypt" "--input" payload
+                                    "--encryption-key" encryption-key
+                                    "--signing-key" signing-key))))
+      (call-with-output-file bare
+        (lambda (port)
+          (display (string-trim-right (cli-out encrypted)) port)))
+      (let ((opened (run-cli-with-error (list "object" "open" "--input" bare
+                                              "--encryption-key" encryption-key
+                                              "--signing-key" signing-key))))
+        (delete-file payload)
+        (delete-file bare)
+        (and (= 1 (list-ref opened 2))
+             (if (string-contains (list-ref opened 1) "sealed file") #t #f))))))
+
+(define (object-seal-requires-out?)
+  (let ((result (run-cli-with-error (list "object" "seal"
+                                          "--encryption-key" encryption-key
+                                          "--signing-key" signing-key))))
+    (and (= 1 (list-ref result 2))
+         (if (string-contains (list-ref result 1) "--out") #t #f))))
+
+(define sealed-file-cli-suite
+  (suite "CLI sealed files"
+         (test "object seal and object open round-trip a credential file"
+               (assert-true (object-seal-open-round-trip?)
+                            #:name "seal writes the header and open reads it back"))
+         (test "the file format is not guessed at"
+               (assert-true (object-open-refuses-a-bare-envelope?)
+                            #:name "open refuses a file without the sealed-file header")
+               (assert-true (object-seal-requires-out?)
+                            #:name "seal without --out exits with 1"))))
+
 (define (spec)
   (veritas-run dispatch-suite token-suite object-suite password-suite
                rotation-metadata-suite format-policy-suite
-               password-hashing-suite cli-surface-suite keygen-suite))
+               password-hashing-suite cli-surface-suite keygen-suite
+               sealed-file-cli-suite))

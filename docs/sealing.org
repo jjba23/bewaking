@@ -41,6 +41,94 @@ therefore cannot execute code during decryption.
 
 ----------------
 
+* Sealed files on disk
+:PROPERTIES:
+:CUSTOM_ID: sealed-files
+:END:
+
+A deployment that keeps a credential in a file can keep it sealed in one. The
+file is two lines: a header that names the format, and the envelope.
+
+#+begin_src text
+bewaking-sealed 1
+BWK3.<key-id>.<created-at>.<expires-at>.<body>
+#+end_src
+
+- =bewaking-sealed=: the magic word. A file without it is not a sealed file, and
+  nothing will read it as one.
+- =1=: the version of the *file layout*. It is separate from the envelope's
+  =BWK3=, so either can move without the other.
+- the second line: the envelope, unchanged. It is Base16, so it cannot contain
+  whitespace: there is nothing to wrap, indent or continue.
+
+The writer ends the file with exactly one newline. The reader ignores trailing
+whitespace and a missing final newline and accepts carriage returns, so an
+editor that adds or drops one has not changed the file — no stripping, no
+~$(cat)~ games at the call site. Everything else is refused rather than guessed
+at: a bare envelope, a plaintext datum, another file version, a header with no
+body, an empty file and trailing junk are all errors.
+
+Nothing is auto-detected either. ~object decrypt~ reads a bare envelope and
+~object open~ reads a sealed file; neither accepts the other's input.
+
+** From Scheme
+:PROPERTIES:
+:CUSTOM_ID: sealed-files-from-scheme
+:END:
+
+~sealed-file-text~ and ~sealed-file-envelope~ convert between the envelope and
+the file text. Both are pure, so the caller decides which file is written and
+how it is protected:
+
+#+begin_src scheme
+(use-modules (bewaking bewaking))
+
+(define sealed
+  (encrypt-object #:payload '((db-password . "hunter2"))
+                  #:encryption-key encryption-key
+                  #:signing-key    signing-key))
+
+;; Write the sealed file.
+(call-with-output-file "creds.sealed"
+  (lambda (port)
+    (display (sealed-file-text #:sealed sealed) port)))
+
+;; Read it back; the trailing newline needs no trimming.
+(with-input-from-file "creds.sealed"
+  (lambda ()
+    (open-envelope #:sealed (sealed-file-envelope
+                             #:text (get-string-all (current-input-port)))
+                   #:encryption-key encryption-key
+                   #:signing-key    signing-key)))
+#+end_src
+
+~sealed-file-text~ refuses a value that is not an envelope, so a file that says
+=bewaking-sealed= always holds one.
+
+** From the command line
+:PROPERTIES:
+:CUSTOM_ID: sealed-files-from-the-command-line
+:END:
+
+#+begin_src shell
+./bin/bewaking object seal --input creds.scm --out creds.sealed \
+  --encryption-key-file ./encryption.key --signing-key-file ./signing.key
+./bin/bewaking object open --input creds.sealed \
+  --encryption-key-file ./encryption.key --signing-key-file ./signing.key
+#+end_src
+
+=object seal= takes the datum from =--input= or standard input and writes the
+file named by =--out=; =object open= prints the datum on standard output. The
+expiry options (=--ttl-seconds=, =--expires-at=), =--keyring=, =--key-id=, the
+KDF options and the open policy options work as they do for =object encrypt= and
+=object decrypt=; see [[file:cli.org::#sealed-objects][Sealed objects]].
+
+The file is ciphertext, so its mode only decides who can see that a secret
+exists; the keys are what keep it secret. Keep them owner-readable, as
+~keygen --out~ does.
+
+----------------
+
 * Versioned and authenticated seals
 :PROPERTIES:
 :CUSTOM_ID: versioned-and-authenticated-seals

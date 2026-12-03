@@ -115,10 +115,6 @@ the obfuscation.
   useful for operations; a variant that checks a token against a keyring and
   answers only "valid until Tuesday, key 2026a" — never the payload — would make
   the same page safe to run in production.
-- **A sealed file format for configuration.** `encrypt-object` and `seal-envelope`
-  already seal any datum; a small documented convention for an on-disk sealed file
-  (header, body, no trailing-newline games) would let deployments keep credentials
-  the way they already keep them.
 - **A k-anonymity breach-list check for `password strength`** (speculative): an
   optional, explicitly networked check against a ranges API, off by default. Useful,
   and a genuine dependency on somebody else's service, which is why it stays

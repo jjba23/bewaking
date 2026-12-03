@@ -57,6 +57,9 @@
                            sealed-envelope?
                            envelope-metadata
                            envelope-expired?
+                           sealed-file-format-version
+                           sealed-file-text
+                           sealed-file-envelope
                            seal-format-version
                            readable-seal-format-versions
                            default-key-id
@@ -999,6 +1002,85 @@ on every field, and returning either #t or #f representing validity status."
      (format (current-error-port) "error decrypting object: ~a~%"
              (condition-message key args))
      #f)))
+
+;; ====== Sealed files ======
+;;
+;; The on-disk form is a header line naming the file, then one line holding the
+;; envelope:
+;;
+;;   bewaking-sealed 1
+;;   BWK3.<key-id>.<created-at>.<expires-at>.<body>
+;;
+;; The envelope is Base16, so it cannot contain whitespace: one line is enough,
+;; and there is nothing to wrap, indent or continue. The writer ends the file
+;; with exactly one newline, and the reader ignores trailing whitespace and a
+;; missing final newline, so an editor that adds or drops one has not changed
+;; the file. Nothing is guessed at: a file without the header, or with another
+;; version, is refused rather than read as an envelope.
+
+(define sealed-file-magic
+  "bewaking-sealed")
+
+(define sealed-file-format-version
+  "1")
+
+(define (strip-trailing-whitespace value)
+  "Return @var{value} without its trailing whitespace."
+  (let loop ((end (string-length value)))
+    (if (and (> end 0)
+             (char-set-contains? char-set:whitespace
+                                 (string-ref value (- end 1))))
+        (loop (- end 1))
+        (substring value 0 end))))
+
+(define (sealed-file-header)
+  "Return the header line of a sealed file: the magic word and the version."
+  (format #f "~a ~a" sealed-file-magic sealed-file-format-version))
+
+(define* (sealed-file-text #:key sealed)
+  "Return the text of the on-disk sealed file that holds @var{sealed}, ready to
+   be written to a file as it is.
+
+   The text is the header line, the envelope, and one final newline. Raises an
+   error when @var{sealed} is not a bewaking envelope, so a file that claims to
+   be sealed always holds one.
+
+   #:example
+     (call-with-output-file \"secrets.sealed\"
+       (lambda (port)
+         (display (sealed-file-text #:sealed sealed) port)))"
+  (unless (sealed-envelope? sealed)
+    (error "sealed-file-text: the value to write is not a bewaking envelope."))
+  (format #f "~a~%~a~%" (sealed-file-header) sealed))
+
+(define* (sealed-file-envelope #:key text)
+  "Return the envelope held by @var{text}, the contents of an on-disk sealed
+   file as `sealed-file-text' writes them.
+
+   Trailing whitespace and a missing final newline are ignored, and carriage
+   returns are accepted, so how an editor left the last line does not matter.
+   Anything that is not exactly a header and one body raises an error: a bare
+   envelope, a plaintext datum, an unknown file version and trailing junk are
+   all refused rather than guessed at.
+
+   #:example
+     (call-with-input-file \"secrets.sealed\"
+       (lambda (port)
+         (open-envelope #:sealed (sealed-file-envelope
+                                  #:text (get-string-all port))
+                        #:encryption-key encryption-key
+                        #:signing-key signing-key)))"
+  (unless (string? text)
+    (error "sealed-file-envelope: The 'text' was not found."))
+  (let ((lines (string-split (strip-trailing-whitespace text) #\newline)))
+    (unless (and (= 2 (length lines))
+                 (string=? (strip-trailing-whitespace (car lines))
+                           (sealed-file-header)))
+      (error
+       (format #f
+               "bewaking: not a sealed file (expected a '~a' header and one body line)."
+               (sealed-file-header))))
+    (list-ref lines 1)))
 
 (define* (has-needed-permissions? #:key needed present)
   "Check if needed permissions are a subset of the present (existing) permissions."
