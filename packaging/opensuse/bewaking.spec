@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        1.0.1
+Version:        1.0.2
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,26 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Thu Dec 03 2026 Josep Bigorra <jjbigorra@gmail.com> - 1.0.2
+- **The launcher finds its environment.** `./bin/bewaking` needs Guile with
+  guile-gcrypt and guile-uuid on the load path, and outside the project's
+  environment the first command in the quick start died with a Guile backtrace —
+  `no code for module (gcrypt mac)` — instead of saying what was missing. The CLI
+  was fine; the launcher was telling the wrong person.
+  
+  It now runs the command, and when the failure is a missing module it names the
+  dependency and, if Guix is available in a checkout, enters the environment
+  `channels.scm` and `manifest.scm` pin and runs the command there. That is one
+  line on standard error, then work as usual; the first such run builds the
+  environment, later runs are cached.
+  
+  `BEWAKING_NO_SHELL=1` turns the step off and reports instead, which is what a
+  broken environment needs and what a new test pins: with a fake `guile` first on
+  PATH, a missing dependency is named with the way out, its backtrace is not
+  replayed, and any other failure keeps its own message and exit code.
+  
+  Packaging rewrites the module path as before, so an installed bewaking runs the
+  command directly and never reaches the fallback.
 * Thu Dec 03 2026 Josep Bigorra <jjbigorra@gmail.com> - 1.0.1
 - **The diagrams.** The sealing diagram in the README and the two token diagrams in
   the guide now share one visual language: left-to-right flow, a dark panel per
