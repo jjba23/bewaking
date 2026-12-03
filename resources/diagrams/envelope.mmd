@@ -1,6 +1,31 @@
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "\"DejaVu Sans Mono\", ui-monospace, SFMono-Regular, Menlo, monospace", "fontSize": "17px", "lineColor": "#39ff88", "edgeLabelBackground": "#0a1114", "primaryColor": "#0d1418", "primaryTextColor": "#d6ffe9", "primaryBorderColor": "#1f6f5c", "clusterBkg": "#0a1216", "clusterBorder": "#1f6f5c"}, "flowchart": {"curve": "linear", "nodeSpacing": 30, "rankSpacing": 58, "padding": 16}}}%%
 flowchart LR
-  plaintext[plaintext] --> inner[AES-256-CBC under the encryption key]
-  inner --> garble[string-garble]
-  header[header: version, key id, timestamps] --> outer
-  garble --> outer[AES-256-GCM under the signing key]
-  outer --> envelope[BWK3 key-id created-at expires-at body]
+  plaintext["$ plaintext"]
+  k1["encryption<br/>key"]
+  cbc["AES-256-CBC"]
+  garble["string-garble()"]
+  k2["signing<br/>key"]
+  gcm["AES-256-GCM"]
+  header["header<br/>version · key-id · stamps"]
+  env["BWK3 envelope<br/>header.body"]
+
+  plaintext -->|"seal"| cbc
+  k1 -.->|"PBKDF2 / Argon2id"| cbc
+  cbc -->|"base64"| garble
+  garble -->|"authenticate"| gcm
+  k2 -.->|"derive"| gcm
+  header -.->|"AAD"| gcm
+  gcm -->|"base16"| env
+  header -.->|"in clear"| env
+
+  classDef io fill:#0d1418,stroke:#8b949e,color:#c9d1d9,stroke-width:1.2px
+  classDef seal fill:#0b1a14,stroke:#39ff88,color:#affcd4,stroke-width:1.6px
+  classDef garb fill:#1b1407,stroke:#ffb020,color:#ffe3ab,stroke-width:1.6px
+  classDef head fill:#06171c,stroke:#22d3ee,color:#a8f1ff,stroke-width:1.4px
+  classDef out fill:#0f1b10,stroke:#39ff88,color:#39ff88,stroke-width:2.2px
+
+  class plaintext io
+  class k1,k2,cbc,gcm seal
+  class garble garb
+  class header head
+  class env out

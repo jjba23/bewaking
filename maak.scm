@@ -52,6 +52,13 @@
 (define container-image
   "bewaking")
 
+;; The canvas every diagram is rendered on. Each mermaid source states its own
+;; palette in an init directive, but mermaid takes the background from the
+;; renderer, so this is the one setting the sources cannot carry. Keep it in
+;; step with the fill the diagrams use for their own panels.
+(define diagram-background
+  "#05080a")
+
 ;; The source files watched by `hot-reload'.
 (define hot-reload-file-types
   '(scm))
@@ -122,13 +129,18 @@ doc/api-dist and the three are copied beside it afterwards."
   "Render every mermaid source under resources/diagrams to the SVG beside it.
 
 The images are committed, so this runs only when a diagram's source changes;
-the API documentation's own diagrams are drawn by `dokgen' during `docs'."
+the API documentation's own diagrams are drawn by `dokgen' during `docs'.
+
+Each source states its own palette (a dark, terminal-style theme) in a mermaid
+init directive, so re-rendering reproduces the committed image only with the
+same canvas behind it: that is what `--backgroundColor' is for, because a source
+cannot state it itself."
   (for-each
    (lambda (name)
      (let* ((source (in-vicinity "resources/diagrams" name))
             (image (string-append (string-drop-right source 4) ".svg")))
        (run (list "mmdc" "-i" source "-o" image
-                  "--backgroundColor" "transparent")
+                  "--backgroundColor" diagram-background)
             #:verbose? #t)))
    (scandir "resources/diagrams"
             (lambda (name)

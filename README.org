@@ -123,12 +123,12 @@ sealed again under a key derived from the signing key.  The outer layer's cipher
 tag authenticates the header -- version, key id and the two timestamps -- as
 associated data, so a header that was altered is a body that does not open.
 
-#+attr_html: :width 720 :alt The two sealing layers of a bewaking envelope
+#+attr_html: :width 960 :alt The two sealing layers of a bewaking envelope
 [[file:resources/diagrams/envelope.svg]]
 
 The source of the diagram is [[file:resources/diagrams/envelope.mmd][resources/diagrams/envelope.mmd]];
 ~maak diagrams~ renders every source under ~resources/diagrams~ to the SVG
-beside it.
+beside it, on the dark canvas the sources are styled for.
 
 The suite runs with ~maak test~; the full coverage list and the documentation
 build live in [[file:docs/development.org::#testing][Testing]] and

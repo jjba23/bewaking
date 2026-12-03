@@ -15,12 +15,19 @@
 ;; data, so a header that was altered is a body that does not open.
 ;;
 ;; ```mermaid
+;; %%{init: {"theme": "base", "themeVariables": {"fontFamily": "\"DejaVu Sans Mono\", ui-monospace, monospace", "lineColor": "#39ff88", "edgeLabelBackground": "#0a1114", "primaryTextColor": "#d6ffe9"}}}%%
 ;; flowchart LR
 ;;   plaintext["plaintext"] --> inner["AES-256-CBC<br/>encryption key"]
-;;   inner --> garble["string-garble"]
-;;   header["header: version,<br/>key id, timestamps"] --> outer
+;;   inner --> garble["string-garble()"]
+;;   header["header<br/>version · key-id · stamps"] --> outer
 ;;   garble --> outer["AES-256-GCM<br/>signing key"]
-;;   outer --> envelope["BWK3 envelope:<br/>header and body"]
+;;   outer --> envelope["BWK3 envelope<br/>header.body"]
+;;   classDef step fill:#0b1a14,stroke:#39ff88,color:#affcd4,stroke-width:1.6px
+;;   classDef head fill:#06171c,stroke:#22d3ee,color:#a8f1ff,stroke-width:1.4px
+;;   classDef out fill:#0f1b10,stroke:#39ff88,color:#39ff88,stroke-width:2.2px
+;;   class inner,garble,outer step
+;;   class header head
+;;   class envelope out
 ;; ```
 ;;
 ;; `open-envelope' walks the same path backwards, and refuses a body whose tag

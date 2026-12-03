@@ -156,21 +156,28 @@ rotation policy of the key that sealed it.
 :END:
 
 #+begin_src mermaid
-graph LR
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "\"DejaVu Sans Mono\", ui-monospace, monospace", "lineColor": "#39ff88", "edgeLabelBackground": "#0a1114", "primaryTextColor": "#d6ffe9"}}}%%
+flowchart LR
+  owner["owner details"] --> payload["write + base64"]
+  payload --> valid{"valid?"}
+  valid --> seal["AES-256-CBC<br/>encryption key"]
+  seal --> garble["string-garble()"]
+  garble --> build["build header<br/>version · key-id · stamps"]
+  build --> gcm["AES-256-GCM<br/>signing key, header as AAD"]
+  gcm --> token["BWK3.key-id.created.expires.body"]
 
-A[Owner Details] --> B(Create Payload)
-B --> C{Payload Valid?}
-C -- Yes --> D[Encrypt with encryption-key]
-D --> E[Garble String]
-E --> X[Build header: key id + created-at + expires-at]
-X --> K[Seal with AES-256-GCM, header as associated data]
-K --> J[Generated Token: BWK3.kid.created.expires.body]
-C -- No --> I(Error)
-D -- Error --> I
-K -- Error --> I
-
-class I error;
+  classDef step fill:#0b1a14,stroke:#39ff88,color:#affcd4,stroke-width:1.6px
+  classDef check fill:#06171c,stroke:#22d3ee,color:#a8f1ff,stroke-width:1.4px
+  classDef out fill:#0f1b10,stroke:#39ff88,color:#39ff88,stroke-width:2.2px
+  classDef io fill:#0d1418,stroke:#8b949e,color:#c9d1d9,stroke-width:1.2px
+  class owner,payload io
+  class seal,garble,build,gcm step
+  class valid check
+  class token out
 #+end_src
+
+A step that cannot proceed — a payload missing a field, a key that cannot seal
+— ends in exactly one error. The diagram shows the path that succeeds.
 
 ** Token decryption
 :PROPERTIES:
@@ -178,28 +185,33 @@ class I error;
 :END:
 
 #+begin_src mermaid
-graph LR
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "\"DejaVu Sans Mono\", ui-monospace, monospace", "lineColor": "#39ff88", "edgeLabelBackground": "#0a1114", "primaryTextColor": "#d6ffe9"}}}%%
+flowchart LR
+  token["BWK3 token"] --> version{"BWK3?"}
+  version --> b16["base16 decode"]
+  b16 --> tag["verify tag<br/>decrypt with signing key"]
+  tag --> expiry{"expired?"}
+  expiry --> ungarble["string-ungarble()"]
+  ungarble --> cbc["AES-256-CBC<br/>encryption key"]
+  cbc --> read["base64 decode<br/>read the datum"]
+  read --> valid{"valid?"}
+  valid --> payload["payload alist"]
 
-H[Token] --> W[Read header: key id, created-at, expires-at]
-W --> V{Version tag known?}
-V -- No --> R(Error)
-V -- Yes --> J[Base16 Decode]
-J --> L[Verify tag and decrypt with signing-key]
-L -- No --> R(Error)
-L -- Yes --> Y{Envelope expired?
-policy allows it?}
-Y -- No --> R(Error)
-Y -- Yes --> K[Ungarble String]
-K --> M[Ungarble String]
-M --> N[Decrypt with encryption-key]
-N --> O{Decryption Successful?}
-O -- Yes --> P{Token Valid & Not Expired?}
-P -- Yes --> Q(Decrypted Payload)
-P -- No --> R(Error)
-O -- No --> R
-
-class R error;
+  classDef step fill:#0b1a14,stroke:#39ff88,color:#affcd4,stroke-width:1.6px
+  classDef check fill:#06171c,stroke:#22d3ee,color:#a8f1ff,stroke-width:1.4px
+  classDef out fill:#0f1b10,stroke:#39ff88,color:#39ff88,stroke-width:2.2px
+  classDef io fill:#0d1418,stroke:#8b949e,color:#c9d1d9,stroke-width:1.2px
+  class token,read io
+  class tag,ungarble,cbc,b16 step
+  class version,expiry,valid check
+  class payload out
 #+end_src
+
+Every "no" in that path — an unknown version, a failed tag, an expired
+envelope, a token whose payload is not valid — is the same refusal, and it
+names neither a key id nor a key. See
+[[file:sealing.org::#a-refusal-does-not-enumerate-the-keyring][A refusal does
+not enumerate the keyring]].
 
 There is one format and one path: an envelope is opened by decoding it,
 verifying the GCM tag (which covers the header as associated data) and
