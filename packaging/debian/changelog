@@ -1,3 +1,44 @@
+bewaking (1.0.0-1) unstable; urgency=medium
+
+  * **The audit.** Every tracked file, the git history, the format and the packaging
+  were read for leaks, weak spots and compliance gaps. No key material is in the
+  tree or in its history: the keys in the docs and in the suite are labelled
+  examples, and the vectors use test keys. Four findings were fixed:
+  
+  - *Unbounded work on an untrusted token.* Opening derived the body key from the
+    Argon2id cost recorded inside the body, before the tag could be checked, and
+    the only bound was the 4 GiB and four billion passes that sealing accepts —
+    documented as a real denial-of-service primitive. Opening now has a ceiling of
+    its own: 256 MiB of memory and 16 passes, enforced before anything is
+    allocated and configurable with `#:max-kdf-memory-kib` / `#:max-kdf-iterations`
+    and the matching CLI options. A body naming 4 GiB is refused in microseconds,
+    with the same unspecific message as any other envelope that will not open, and
+    data sealed with the default PBKDF2 cost is unaffected.
+  - *`verify-password` raised where it promised `#f`.* A PHC string recording zero
+    lanes, zero passes or less than 8 KiB per lane reached a derivation that
+    errored, so a malformed hash from storage or from a client became an
+    exception. It is now an unverifiable hash, like any other malformed one.
+  - *Non-canonical Base64 was accepted*, so one value had several encodings. The
+    bits a padded group leaves unused must now be zero.
+  - *A key id with whitespace was reported as metadata* although the format gives
+    it none; it is refused like any other malformed header.
+  
+  Supply chain and compliance: the container build verifies the guile-uuid tarball
+  against a recorded SHA-256 and pins both stages by image digest; the CI workflows
+  pin the Byggsteg reusable workflow by commit rather than by branch or tag, and
+  hand over the two named secrets instead of `secrets: inherit`; the vector file
+  records its MIT licence. Sealed files are written through an O_EXCL temporary of
+  mode 0600 and renamed, so a sealed file is owner-readable whatever the umask
+  says and a failed seal cannot leave half a credential where the old one was.
+  
+  **A 1.0.** The public API and the BWK3 wire format are declared stable from this
+  release: the exported bindings, the CLI flags and environment variables, the
+  envelope, the sealed file, and the vectors that pin them. A breaking change to
+  any of them now means 2.0. Refusing a malformed input that used to be reported
+  or accepted is the one change of behaviour here, and it is deliberate.
+
+ -- Josep Bigorra <jjbigorra@gmail.com>  Thu, 03 Dec 2026 09:11:19 +0100
+
 bewaking (0.8.0-1) unstable; urgency=medium
 
   * The format used to exist in the code and in prose spread over four pages, with
