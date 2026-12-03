@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        1.0.0
+Version:        1.0.1
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,20 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Thu Dec 03 2026 Josep Bigorra <jjbigorra@gmail.com> - 1.0.1
+- **The diagrams.** The sealing diagram in the README and the two token diagrams in
+  the guide now share one visual language: left-to-right flow, a dark panel per
+  step on a near-black canvas, a neon palette (green for the ciphers, amber for the
+  garbling step, cyan for the header), monospace labels, and dotted edges for what
+  is authenticated but not encrypted. Each mermaid source carries its palette in an
+  init directive, so the look travels with the diagram wherever it is rendered, and
+  `maak diagrams` now renders on the same canvas, which is the one setting a source
+  cannot state itself.
+  
+  The token-decryption diagram also lost a duplicated "ungarble" step and the long
+  error arcs that made it unreadable. Every failing check is the same refusal, so
+  that is said in the text under the diagram rather than drawn as four lines to a
+  distant node.
 * Thu Dec 03 2026 Josep Bigorra <jjbigorra@gmail.com> - 1.0.0
 - **The audit.** Every tracked file, the git history, the format and the packaging
   were read for leaks, weak spots and compliance gaps. No key material is in the
