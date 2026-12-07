@@ -1,3 +1,9 @@
+bewaking (1.0.3-1) unstable; urgency=medium
+
+  * Pin Guix master and the channel that carries jointhefreeworld 2.0.14, relock the flake inputs, and pin the Arch source checksum that follows v1.0.2.
+
+ -- Josep Bigorra <jjbigorra@gmail.com>  Mon, 07 Dec 2026 17:33:58 +0100
+
 bewaking (1.0.2-1) unstable; urgency=medium
 
   * **The launcher finds its environment.** `./bin/bewaking` needs Guile with

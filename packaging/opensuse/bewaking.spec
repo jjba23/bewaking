@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        1.0.2
+Version:        1.0.3
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,8 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Mon Dec 07 2026 Josep Bigorra <jjbigorra@gmail.com> - 1.0.3
+- Pin Guix master and the channel that carries jointhefreeworld 2.0.14, relock the flake inputs, and pin the Arch source checksum that follows v1.0.2.
 * Thu Dec 03 2026 Josep Bigorra <jjbigorra@gmail.com> - 1.0.2
 - **The launcher finds its environment.** `./bin/bewaking` needs Guile with
   guile-gcrypt and guile-uuid on the load path, and outside the project's
