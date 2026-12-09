@@ -52,6 +52,10 @@
                            unsafe-generate-token
                            string-garble
                            string-ungarble
+                           string-garble-2
+                           string-ungarble-2
+                           string-garble-3
+                           string-ungarble-3
                            unsafe-decrypt-token
                            encrypt-payload
                            decrypt-payload
@@ -121,6 +125,80 @@
          (original-second-half (string-reverse reversed-original-second-half))
          (original-first-half (string-reverse reversed-original-first-half)))
     (string-append original-first-half original-second-half)))
+
+(define (string-garble-2 s)
+  "Garbles a string in three parts: it reverses the third, first and second
+   parts and concatenates them in that order. This is obfuscation, not
+   encryption; it preserves length.
+
+   #:args
+     s: The input string to garble.
+
+   #:return
+     A new string with the three parts reversed and reordered."
+  (let* ((n (string-length s))
+         (n1 (quotient n 3))
+         (n2 (quotient (- n n1) 2))
+         (p1 (substring s 0 n1))
+         (p2 (substring s n1 (+ n1 n2)))
+         (p3 (substring s (+ n1 n2) n)))
+    (string-append (string-reverse p3)
+                   (string-reverse p1)
+                   (string-reverse p2))))
+
+(define (string-ungarble-2 s)
+  "Reverses `string-garble-2`, restoring the three parts to their original
+   order."
+  (let* ((n (string-length s))
+         (n1 (quotient n 3))
+         (n2 (quotient (- n n1) 2))
+         (n3 (- n n1 n2))
+         (q1 (substring s 0 n3))
+         (q2 (substring s n3 (+ n3 n1)))
+         (q3 (substring s (+ n3 n1) n)))
+    (string-append (string-reverse q2)
+                   (string-reverse q3)
+                   (string-reverse q1))))
+
+(define (string-garble-3 s)
+  "Garbles a string in four parts: it reverses the fourth, second, first and
+   third parts and concatenates them in that order. This is obfuscation, not
+   encryption; it preserves length.
+
+   #:args
+     s: The input string to garble.
+
+   #:return
+     A new string with the four parts reversed and reordered."
+  (let* ((n (string-length s))
+         (n1 (quotient n 4))
+         (n2 (quotient (- n n1) 3))
+         (n3 (quotient (- n n1 n2) 2))
+         (p1 (substring s 0 n1))
+         (p2 (substring s n1 (+ n1 n2)))
+         (p3 (substring s (+ n1 n2) (+ n1 n2 n3)))
+         (p4 (substring s (+ n1 n2 n3) n)))
+    (string-append (string-reverse p4)
+                   (string-reverse p2)
+                   (string-reverse p1)
+                   (string-reverse p3))))
+
+(define (string-ungarble-3 s)
+  "Reverses `string-garble-3`, restoring the four parts to their original
+   order."
+  (let* ((n (string-length s))
+         (n1 (quotient n 4))
+         (n2 (quotient (- n n1) 3))
+         (n3 (quotient (- n n1 n2) 2))
+         (n4 (- n n1 n2 n3))
+         (q1 (substring s 0 n4))
+         (q2 (substring s n4 (+ n4 n2)))
+         (q3 (substring s (+ n4 n2) (+ n4 n2 n1)))
+         (q4 (substring s (+ n4 n2 n1) n)))
+    (string-append (string-reverse q3)
+                   (string-reverse q2)
+                   (string-reverse q4)
+                   (string-reverse q1))))
 
 (define (token-payload-valid? payload)
   "Verify the validity of a token payload, by doing checks

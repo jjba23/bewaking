@@ -184,6 +184,65 @@
                                #:got (string-ungarble (string-garble
                                                        some-random-string)))))))
 
+(define (make-garble-test-string length)
+  "Return a deterministic ASCII string of @var{length} characters whose bytes
+   vary with position, so a reordering transform cannot hide as the identity."
+  (list->string
+   (let loop ((index 0) (chars '()))
+     (if (= index length)
+         (reverse chars)
+         (loop (+ index 1)
+               (cons (integer->char (+ 33 (modulo index 90))) chars))))))
+
+(define bwk5-garble-suite
+  (suite "BWK5 garbling stages"
+         (test "g1, g2 and g3 round-trip every length from 0 to 256"
+               (let loop ((length 0))
+                 (if (> length 256)
+                     #t
+                     (let ((s (make-garble-test-string length)))
+                       (assert-equal #:expect s
+                                     #:got (string-ungarble (string-garble s))
+                                     #:name (format #f "g1 round-trips at length ~a" length))
+                       (assert-equal #:expect s
+                                     #:got (string-ungarble-2 (string-garble-2 s))
+                                     #:name (format #f "g2 round-trips at length ~a" length))
+                       (assert-equal #:expect s
+                                     #:got (string-ungarble-3 (string-garble-3 s))
+                                     #:name (format #f "g3 round-trips at length ~a" length))
+                       (assert-equal #:expect length
+                                     #:got (string-length (string-garble-2 s))
+                                     #:name (format #f "g2 preserves length ~a" length))
+                       (assert-equal #:expect length
+                                     #:got (string-length (string-garble-3 s))
+                                     #:name (format #f "g3 preserves length ~a" length))
+                       (loop (+ length 1))))))
+         (test "g2 and g3 are not involutions at length 3 and above"
+               (let loop ((length 3))
+                 (if (> length 256)
+                     #t
+                     (let ((s (make-garble-test-string length)))
+                       (assert-false (string=? (string-garble-2 s)
+                                               (string-ungarble-2 s))
+                                     #:name (format #f "g2 is not its own inverse at length ~a" length))
+                       (assert-false (string=? (string-garble-3 s)
+                                               (string-ungarble-3 s))
+                                     #:name (format #f "g3 is not its own inverse at length ~a" length))
+                       (loop (+ length 1))))))
+         (test "lengths 0, 1 and 2 are the identity or a swap"
+               (assert-equal #:expect "" #:got (string-garble-2 ""))
+               (assert-equal #:expect "a" #:got (string-garble-2 "a"))
+               (assert-equal #:expect "ba" #:got (string-garble-2 "ab"))
+               (assert-equal #:expect "" #:got (string-garble-3 ""))
+               (assert-equal #:expect "a" #:got (string-garble-3 "a"))
+               (assert-equal #:expect "ba" #:got (string-garble-3 "ab")))
+         (test "a wrong inverse does not round-trip"
+               (let ((s (make-garble-test-string 16)))
+                 (assert-false (string=? s (string-ungarble-2 (string-garble-3 s)))
+                               #:name "ungarble-2 does not reverse g3")
+                 (assert-false (string=? s (string-ungarble-3 (string-garble-2 s)))
+                               #:name "ungarble-3 does not reverse g2")))))
+
 (define has-needed-permissions-suite
   (suite "Permissions"
          (test "has-needed-permissions?"
@@ -1329,7 +1388,8 @@
 
 (define (spec)
   (veritas-run generate-token-suite decode-token-suite lossless-token-suite
-               garble-ungarble-string-suite has-needed-permissions-suite
+               garble-ungarble-string-suite bwk5-garble-suite
+               has-needed-permissions-suite
                is-token-expired-suite token-helpers-suite
                generic-object-suite sealed-envelope-suite
                envelope-metadata-suite determinism-suite

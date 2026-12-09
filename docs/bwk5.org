@@ -13,9 +13,9 @@
 
 This is a *design draft* for
 [[https://github.com/jjba23/bewaking/issues/1][issue #1]], not a description
-of released behaviour. The Phase 1 primitives are implemented and covered by
-the suite; no BWK5 envelope is implemented yet. =BWK3= is still the only
-envelope format bewaking writes and reads, and
+of released behaviour. The Phase 1 primitives and the three garbling stages are
+implemented and covered by the suite; no BWK5 envelope is implemented yet.
+=BWK3= is still the only envelope format bewaking writes and reads, and
 [[file:wire.org][the wire format specification]] is still normative for it.
 
 The document has two jobs:
@@ -885,13 +885,16 @@ suite; aarch64 remains for the CI matrix.
 
 ** Phase 2a: layered garbling (issue #3)
 
-- [ ] Implement =g1=, =g2=, =g3= and their inverses.
-- [ ] Test every length from 0 to 256, and that =g2= and =g3= are not their
+- [X] Implement =g1=, =g2=, =g3= and their inverses. =string-garble= is g1;
+  =string-garble-2= and =string-garble-3= are g2 and g3, with
+  =string-ungarble-2= and =string-ungarble-3=.
+- [X] Test every length from 0 to 256, and that =g2= and =g3= are not their
   own inverse at length 3 and above.
 
 Acceptance: every transform round-trips for lengths 0-256; =g2= and =g3= are
 not involutions at length 3 and above; no length is rejected; the docs call the
-stages obfuscation, not encryption.
+stages obfuscation, not encryption. The x86_64 suite is green; the envelope
+wiring is issue #4.
 
 ** Phase 2b: BWK5-HYB envelope (issue #4)
 

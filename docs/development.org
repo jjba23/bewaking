@@ -33,7 +33,8 @@ Current coverage includes:
 - graceful failure with wrong keys and malformed tokens,
 - ~is-token-expired?~ across past, future and malformed expiry values,
 - ~token-remaining-seconds~ and ~token-valid?~,
-- garbling/ungarbling reversibility, including random strings,
+- garbling/ungarbling reversibility for g1, g2 and g3 at every length
+  0..256, plus the non-involution and wrong-inverse checks,
 - the payload primitives: a deterministic ~encrypt-payload~ under a supplied
   salt, refusal of a wrong key, ~unsafe-generate-token~ raising on incomplete
   details, and ~token-payload-valid?~ on valid and broken payloads,
