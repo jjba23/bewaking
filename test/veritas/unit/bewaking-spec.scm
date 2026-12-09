@@ -473,8 +473,8 @@
 (define (relabel-key-id sealed key-id)
   "Return @var{sealed} with its key id replaced by @var{key-id}, as an attacker
    probing with a made-up label would."
-  (string-replace-substring sealed "BWK3.2026a."
-                            (string-append "BWK3." key-id ".")))
+  (string-replace-substring sealed "BWK5.2026a."
+                            (string-append "BWK5." key-id ".")))
 
 (define (open-by-keyring sealed keyring now)
   (open-envelope #:sealed sealed #:keyring keyring #:now now))
@@ -662,7 +662,7 @@
                                  #:key-id "2026a"))
          (other-keyring '(("2025b" (encryption-key . "enc-2025b")
                                    (signing-key . "sig-2025b")))))
-    (and (and (string-contains sealed "BWK3.2026a.") #t)
+    (and (and (string-contains sealed "BWK5.2026a.") #t)
          (equal? (decrypt-object #:object sealed #:keyring keyring) '((v . new)))
          (not (decrypt-object #:object sealed #:keyring other-keyring))
          (not (decrypt-object #:object sealed #:keyring '())))))
@@ -672,15 +672,15 @@
          (test "seal-envelope and open-envelope"
                (assert-true (sealed-envelope? (sealed-envelope-example))
                             #:name "the result is a versioned envelope")
-               (assert-true (and (string-prefix? "BWK3."
+               (assert-true (and (string-prefix? "BWK5."
                                                  (sealed-envelope-example))
                                  #t)
                             #:name "the envelope starts with the version tag")
-               (assert-equal #:expect "BWK3" #:got seal-format-version
+               (assert-equal #:expect "BWK5" #:got seal-format-version
                              #:name "the module exposes the current format version")
-               (assert-equal #:expect '("BWK3")
+               (assert-equal #:expect '("BWK5")
                              #:got readable-seal-format-versions
-                             #:name "BWK3 is the only version produced and read")
+                             #:name "BWK5 is the only version this reader accepts")
                (assert-equal #:expect "top secret payload"
                              #:got (envelope-round-trip-value)
                              #:name "the plaintext round-trips")
@@ -711,7 +711,7 @@
                             #:name "a tampered token is rejected")
                (assert-true (tampered-object-rejected?)
                             #:name "a tampered object is rejected"))
-         (test "data that is not a BWK3 envelope is refused"
+         (test "data that is not a current envelope is refused"
                (assert-false (sealed-envelope? "not-an-envelope")
                              #:name "arbitrary text is not an envelope")
                (assert-false (sealed-envelope? "BWK9.2026a.1.2.deadbeef")
@@ -735,7 +735,7 @@
                                         some-valid-encryption-key
                                         #:signing-key
                                         some-valid-signing-key)))
-                            #:name "a BWK3 envelope carrying an extra MAC field is refused")
+                            #:name "a legacy BWK3 envelope is refused by the current reader")
                (assert-true (raises? (lambda ()
                                        (open-envelope
                                         #:sealed "BWK9.2026a.1.2.deadbeef"
@@ -809,7 +809,7 @@
                                                   #:key-id "rotate-1"
                                                   #:get-owner-details
                                                   get-owner-details)
-                                  "BWK3.rotate-1.")
+                                  "BWK5.rotate-1.")
                                  #t)
                             #:name "the token carries the key id"))
          ;; ====== The source code is public ======
@@ -822,7 +822,7 @@
          (test "knowing the format is not knowing the plaintext"
                (assert-true (plaintext-absent-from-envelope?)
                             #:name "the plaintext, its Base16 and its Base64 do not appear in the envelope")
-               (assert-true (string-prefix? "BWK3." (sealed-envelope-example))
+               (assert-true (string-prefix? "BWK5." (sealed-envelope-example))
                             #:name "the format is not hidden, only the content is")
                (assert-equal #:expect
                              '(version key-id created-at expires-at)
@@ -983,7 +983,7 @@
                (assert-false (metadata-field (sealed-envelope-example)
                                              'expires-at)
                              #:name "there is no expiry unless one was requested")
-               (assert-equal #:expect "BWK3"
+               (assert-equal #:expect "BWK5"
                              #:got (metadata-field (sealed-envelope-example)
                                                    'version)
                              #:name "the format version is reported")
@@ -1035,7 +1035,7 @@
                ;; the cipher's associated data, so editing any part of it must
                ;; break the tag rather than change what the envelope means.
                (assert-true (tampered-created-at-rejected?)
-                            #:name "editing created-at in a BWK3 envelope breaks its tag")
+                            #:name "editing created-at in an envelope breaks its tag")
                (assert-true (tampered-header-rejected? (sealed-with-metadata) 1
                                                        "another-key-id")
                             #:name "editing the key id breaks the tag")
@@ -1074,7 +1074,7 @@
          (test "a malformed envelope is rejected"
                (assert-true (raises? (lambda ()
                                        (open-envelope
-                                        #:sealed "BWK3.2026a.1000.-"
+                                        #:sealed "BWK5.2026a.1000.-"
                                         #:encryption-key
                                         some-valid-encryption-key
                                         #:signing-key
@@ -1082,7 +1082,7 @@
                             #:name "a missing body is refused")
                (assert-true (raises? (lambda ()
                                        (open-envelope
-                                        #:sealed "BWK3.2026a.not-a-number.-.body"
+                                        #:sealed "BWK5.2026a.not-a-number.-.body"
                                         #:encryption-key
                                         some-valid-encryption-key
                                         #:signing-key
@@ -1090,15 +1090,15 @@
                             #:name "a non-numeric created-at is refused")
                (assert-true (raises? (lambda ()
                                        (open-envelope
-                                        #:sealed "BWK3.2026a.1000.-.not-hex"
+                                        #:sealed "BWK5.2026a.1000.-.not-base64"
                                         #:encryption-key
                                         some-valid-encryption-key
                                         #:signing-key
                                         some-valid-signing-key)))
-                            #:name "a body that is not hexadecimal is refused")
+                            #:name "a body that is not a known suite is refused")
                (assert-true (raises? (lambda ()
                                        (open-envelope
-                                        #:sealed "BWK3.2026a.1000.-.abc"
+                                        #:sealed "BWK5.2026a.1000.-.abc"
                                         #:encryption-key
                                         some-valid-encryption-key
                                         #:signing-key
@@ -1427,6 +1427,31 @@
 (define-values (recipient-public recipient-secret) (bwk5-hybrid-keypair))
 (define-values (other-public other-secret) (bwk5-hybrid-keypair))
 
+(define (recipient-entry key-id public secret extra)
+  "A recipient-shaped keyring entry, the shape a BWK5-HYB envelope requires."
+  (cons key-id (append (list (cons 'public-key public)
+                             (cons 'secret-key secret))
+                       extra)))
+
+(define (recipient-key-id-of sealed)
+  (assoc-ref (envelope-metadata #:sealed sealed) 'key-id))
+
+(define (recipient-keyring-sealed-object)
+  (encrypt-object #:payload '((a . 1)) #:recipient-public-key recipient-public))
+
+(define (recipient-keyring-opens?)
+  (let* ((sealed (recipient-keyring-sealed-object))
+         (keyring (list (recipient-entry (recipient-key-id-of sealed)
+                                         recipient-public recipient-secret
+                                         '()))))
+    (equal? (decrypt-object #:object sealed #:keyring keyring) '((a . 1)))))
+
+(define (recipient-keyring-refusal-of keyring now)
+  (refusal-text
+   (lambda ()
+     (open-envelope #:sealed (recipient-keyring-sealed-object)
+                    #:keyring keyring #:now now))))
+
 (define recipient-token-suite
   (suite "Recipient-key tokens and objects"
          (test "a token sealed to a recipient key opens with the pair"
@@ -1531,7 +1556,149 @@
                                              recipient-public
                                              #:recipient-secret-key
                                              recipient-secret)
-                             #:name "opening with both modes is refused"))))
+                             #:name "opening with both modes is refused"))
+
+         (test "a recipient key-ring entry opens with the pair it carries"
+               (assert-true (recipient-keyring-opens?)
+                            #:name "a recipient-shaped entry is the one the suite requires"))
+
+         (test "a key-ring entry of the wrong shape is refused uniformly"
+               (let* ((sealed (recipient-keyring-sealed-object))
+                      (id (recipient-key-id-of sealed))
+                      (wrong-shape (list (list id
+                                               (cons 'encryption-key "e")
+                                               (cons 'signing-key "s"))))
+                      (missing '())
+                      (retired (list (recipient-entry id recipient-public
+                                                      recipient-secret
+                                                      '((not-after . 1000)))))
+                      (future (list (recipient-entry
+                                     id recipient-public recipient-secret
+                                     '((not-before . 9999999999))))))
+                 (assert-equal #:expect (recipient-keyring-refusal-of wrong-shape 1000)
+                               #:got (recipient-keyring-refusal-of missing 1000)
+                               #:name "a wrong-shape entry and a missing entry answer the same")
+                 (assert-equal #:expect (recipient-keyring-refusal-of wrong-shape 1000)
+                               #:got (recipient-keyring-refusal-of retired 2000)
+                               #:name "a retired entry answers the same")
+                 (assert-equal #:expect (recipient-keyring-refusal-of wrong-shape 1000)
+                               #:got (recipient-keyring-refusal-of future 1)
+                               #:name "a not-yet-active entry answers the same")
+                 (assert-false (string-contains
+                                (recipient-keyring-refusal-of wrong-shape 1000)
+                                id)
+                               #:name "the refusal does not name the key id")))
+
+         (test "the suite decides which key-ring shape is required"
+               (let* ((hybrid (recipient-keyring-sealed-object))
+                      (id (recipient-key-id-of hybrid))
+                      (symmetric-entry (list (list id
+                                                   (cons 'encryption-key "e")
+                                                   (cons 'signing-key "s"))))
+                      (symmetric (encrypt-object
+                                  #:payload '((b . 2))
+                                  #:encryption-key some-valid-encryption-key
+                                  #:signing-key some-valid-signing-key
+                                  #:key-id "2026a"))
+                      (recipient-shaped (list
+                                         (recipient-entry "2026a"
+                                                          recipient-public
+                                                          recipient-secret
+                                                          '()))))
+                 (assert-true (raises? (lambda ()
+                                         (open-envelope #:sealed hybrid
+                                                        #:keyring symmetric-entry
+                                                        #:now 1000)))
+                              #:name "a symmetric entry does not open a hybrid envelope")
+                 (assert-true (raises? (lambda ()
+                                         (open-envelope #:sealed symmetric
+                                                        #:keyring recipient-shaped
+                                                        #:now 1000)))
+                              #:name "a recipient entry does not open a symmetric envelope")))))
+
+;; ====== Migration ======
+;;
+;; A BWK3 envelope cannot be produced by the library any more, so the fixture is
+;; built here from the exported primitives: the old layout was Base16 over a
+;; GCM payload with the header as associated data.
+
+(define* (seal-bwk3-fixture plaintext #:key (key-id "2026a")
+                            (created-at 1800000000) expires-at)
+  (let* ((header (format #f "BWK3.~a.~a.~a" key-id created-at
+                         (or expires-at "-")))
+         (inner (string-garble (encrypt-payload plaintext
+                                                some-valid-encryption-key)))
+         (body (gcm-encrypt (string->utf8 inner) some-valid-signing-key
+                            #:associated-data (string->utf8 header))))
+    (format #f "~a.~a" header body)))
+
+(define* (resealed-fixture #:key expires-at recipient-public-key)
+  (let ((legacy (seal-bwk3-fixture "legacy secret"
+                                   #:expires-at expires-at)))
+    (reseal-envelope #:sealed legacy
+                     #:encryption-key some-valid-encryption-key
+                     #:signing-key some-valid-signing-key
+                     #:recipient-public-key recipient-public-key)))
+
+(define migration-suite
+  (suite "BWK3 migration"
+         (test "reseal-envelope turns a BWK3 envelope into BWK5"
+               (let* ((legacy (seal-bwk3-fixture "legacy secret"))
+                      (resealed (reseal-envelope
+                                 #:sealed legacy
+                                 #:encryption-key some-valid-encryption-key
+                                 #:signing-key some-valid-signing-key)))
+                 (assert-true (string-prefix? "BWK5." resealed)
+                              #:name "the result is a BWK5 envelope")
+                 (assert-equal #:expect "legacy secret"
+                               #:got (open-envelope
+                                      #:sealed resealed
+                                      #:encryption-key
+                                      some-valid-encryption-key
+                                      #:signing-key some-valid-signing-key)
+                               #:name "the plaintext survives the migration")
+                 (assert-true (raises? (lambda ()
+                                         (open-legacy-envelope
+                                          #:sealed resealed
+                                          #:encryption-key
+                                          some-valid-encryption-key
+                                          #:signing-key
+                                          some-valid-signing-key)))
+                              #:name "the result is not read by the legacy opener")))
+
+         (test "a migration carries the old header forward"
+               (let* ((resealed (resealed-fixture #:expires-at 1800003600))
+                      (metadata (envelope-metadata #:sealed resealed)))
+                 (assert-equal #:expect "2026a"
+                               #:got (assoc-ref metadata 'key-id)
+                               #:name "the key id is kept")
+                 (assert-equal #:expect 1800000000
+                               #:got (assoc-ref metadata 'created-at)
+                               #:name "the creation time is kept")
+                 (assert-equal #:expect 1800003600
+                               #:got (assoc-ref metadata 'expires-at)
+                               #:name "the expiry is kept, so expired data stays expired")))
+
+         (test "a migration can target a recipient key"
+               (let* ((resealed (resealed-fixture
+                                 #:recipient-public-key recipient-public)))
+                 (assert-true (string-prefix? "BWK5." resealed)
+                              #:name "the result is still a BWK5 envelope")
+                 (assert-equal #:expect "legacy secret"
+                               #:got (open-envelope
+                                      #:sealed resealed
+                                      #:recipient-public-key recipient-public
+                                      #:recipient-secret-key recipient-secret)
+                               #:name "it opens with the recipient key pair")))
+
+         (test "reseal-envelope refuses data that is not BWK3"
+               (assert-true (raises? (lambda ()
+                                       (reseal-envelope
+                                        #:sealed (resealed-fixture)
+                                        #:encryption-key
+                                        some-valid-encryption-key
+                                        #:signing-key some-valid-signing-key)))
+                            #:name "a BWK5 envelope is not migrated again"))))
 
 (define (spec)
   (veritas-run generate-token-suite decode-token-suite lossless-token-suite
@@ -1541,4 +1708,5 @@
                generic-object-suite sealed-envelope-suite
                envelope-metadata-suite determinism-suite
                payload-primitives-suite sealed-file-suite
-               opening-bounds-suite recipient-token-suite))
+               opening-bounds-suite recipient-token-suite
+               migration-suite))

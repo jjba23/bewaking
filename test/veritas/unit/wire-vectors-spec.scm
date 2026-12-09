@@ -9,6 +9,7 @@
   #:use-module (ice-9 textual-ports)
   #:use-module (rnrs bytevectors)
   #:use-module (srfi srfi-1)
+  #:use-module (bewaking bwk5)
   #:use-module (bewaking bewaking)
   #:use-module (bewaking crypto))
 
@@ -44,56 +45,23 @@
                      (field vector "name")))
               (vector->list entries)))
 
-(define (kdf-of vector)
-  "Return the key-derivation arguments a vector records."
-  (if (string=? (field vector "kdf") "argon2id")
-      (let ((parameters (field vector "kdfParameters")))
-        (list (cons 'kdf 'argon2id)
-              (cons 'memory-kib (field parameters "memoryKib"))
-              (cons 'iterations (field parameters "iterations"))
-              (cons 'parallelism (field parameters "parallelism"))))
-      'pbkdf2))
-
-(define (random-source-of vector)
-  "Return a random source that hands out the vector's recorded draws in order."
-  (let ((pending (vector->list (field vector "randomDraws"))))
-    (lambda (count)
-      (unless (pair? pending)
-        (error "the vector records no more random bytes"))
-      (let ((bytes (base16->bytes (car pending))))
-        (unless (= count (bytevector-length bytes))
-          (error "the vector records a draw of the wrong length"
-                 (bytevector-length bytes) count))
-        (set! pending (cdr pending))
-        bytes))))
-
-(define (seal-from-vector vector)
-  (seal-envelope #:plaintext (field vector "plaintext")
-                 #:encryption-key (field vector "encryptionKey")
-                 #:signing-key (field vector "signingKey")
-                 #:key-id (field vector "keyId")
-                 #:created-at (field vector "createdAt")
-                 #:expires-at (assoc-ref vector "expiresAt")
-                 #:kdf (kdf-of vector)
-                 #:random-source (random-source-of vector)))
+(define (legacy-header-of vector)
+  "The header a BWK3 vector records: its first four dot-separated fields."
+  (string-join (take (string-split (field vector "envelope") #\.) 4) "."))
 
 (define (envelope-vector-holds? vector)
-  (let* ((sealed (seal-from-vector vector))
-         (metadata (envelope-metadata #:sealed sealed))
-         (header (string-join (take (string-split sealed #\.) 4) ".")))
-    (and (string=? sealed (field vector "envelope"))
-         (string=? header (field vector "header"))
-         (equal? (assoc-ref metadata 'key-id) (field vector "keyId"))
-         (equal? (assoc-ref metadata 'created-at) (field vector "createdAt"))
-         (equal? (assoc-ref metadata 'expires-at)
-                 (assoc-ref vector "expiresAt"))
-         (string=? (open-envelope #:sealed sealed
-                                  ;; Judged at the moment it was sealed, so a
-                                  ;; vector's recorded expiry is not "expired"
-                                  ;; merely because the file is old.
-                                  #:now (field vector "createdAt")
-                                  #:encryption-key (field vector "encryptionKey")
-                                  #:signing-key (field vector "signingKey"))
+  ;; These are BWK3 vectors, so they open through the legacy entry point, at
+  ;; the instant they were sealed: a recorded expiry is not "expired" merely
+  ;; because the file is old. The current reader must refuse them, which is the
+  ;; other half of the contract issue #9 pins.
+  (let ((envelope (field vector "envelope")))
+    (and (string=? (legacy-header-of vector) (field vector "header"))
+         (not (bwk5-envelope? envelope))
+         (string=? (open-legacy-envelope
+                    #:sealed envelope
+                    #:now (field vector "createdAt")
+                    #:encryption-key (field vector "encryptionKey")
+                    #:signing-key (field vector "signingKey"))
                    (field vector "plaintext")))))
 
 (define (tampered-envelope-refused? vector)
@@ -107,9 +75,9 @@
                                      "0"))))
     (catch #t
       (lambda ()
-        (open-envelope #:sealed changed
-                       #:encryption-key (field vector "encryptionKey")
-                       #:signing-key (field vector "signingKey"))
+        (open-legacy-envelope #:sealed changed
+                              #:encryption-key (field vector "encryptionKey")
+                              #:signing-key (field vector "signingKey"))
         #f)
       (lambda args #t))))
 
@@ -136,23 +104,17 @@
       (owner-permissions ,@(assoc-ref owner 'permissions)))))
 
 (define (token-vector-holds? vector)
-  (let* ((owner (owner-details-of vector))
-         (payload (token-payload-of vector))
-         (text (with-output-to-string (lambda () (write payload))))
-         (token (unsafe-generate-token
-                 #:encryption-key (field vector "encryptionKey")
-                 #:signing-key (field vector "signingKey")
-                 #:key-id (field vector "keyId")
-                 #:get-owner-details (lambda () owner)
-                 #:token-validity-seconds (field vector "tokenValiditySeconds")
-                 #:now (field vector "now")
-                 #:token-id (field vector "tokenId")
-                 #:kdf (kdf-of vector)
-                 #:random-source (random-source-of vector))))
-    (and (string=? token (field vector "token"))
+  ;; The recorded token is BWK3. Its payload text is still reproduced from the
+  ;; vector's inputs, and the token itself is opened through the legacy path;
+  ;; the default reader must not read it.
+  (let* ((payload (token-payload-of vector))
+         (text (with-output-to-string (lambda () (write payload)))))
+    (and (string=? text (field vector "payloadText"))
          (string=? (base64-encode text) (field vector "plaintextBase64"))
          (equal? (unsafe-decrypt-token
-                  #:token token
+                  #:token (field vector "token")
+                  #:seal-format 'bwk3
+                  #:now (field vector "now")
                   #:encryption-key (field vector "encryptionKey")
                   #:signing-key (field vector "signingKey"))
                  payload))))
@@ -163,15 +125,32 @@
 
 (define wire-vectors-suite
   (suite "Wire format vectors"
-         (test "every envelope vector seals to its recorded bytes"
+         (test "every BWK3 vector opens through the legacy path"
                (assert-equal #:expect '()
                              #:got (failing-names envelope-vector-holds?
                                                    (field (vectors) "envelopes"))
-                             #:name "each vector reproduces its header, body and plaintext")
+                             #:name "each vector keeps its header and opens to its plaintext")
                (assert-equal #:expect '()
                              #:got (failing-names tampered-envelope-refused?
                                                    (field (vectors) "envelopes"))
                              #:name "no recorded envelope opens once its tag is altered"))
+         (test "the default reader refuses BWK3 vectors"
+               (assert-equal #:expect '()
+                             #:got (failing-names
+                                    (lambda (vector)
+                                      (catch #t
+                                        (lambda ()
+                                          (open-envelope
+                                           #:sealed (field vector "envelope")
+                                           #:now (field vector "createdAt")
+                                           #:encryption-key
+                                           (field vector "encryptionKey")
+                                           #:signing-key
+                                           (field vector "signingKey"))
+                                          #f)
+                                        (lambda args #t)))
+                                    (field (vectors) "envelopes"))
+                             #:name "open-envelope never falls back to the old format"))
          (test "the token vector reproduces its payload text"
                (assert-equal #:expect '()
                              #:got (failing-names token-vector-holds?

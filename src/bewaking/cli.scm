@@ -34,6 +34,7 @@ Usage:
   bewaking object decrypt   [options]
   bewaking object seal      [options]
   bewaking object open      [options]
+  bewaking migrate          [options]
   bewaking password strength [PASSWORD]
   bewaking password generate [options]
   bewaking password hash     [options] [PASSWORD]
@@ -97,6 +98,8 @@ token generate:
 token decrypt:
   --token TOKEN                 token string
   --token-file FILE             read the token from FILE
+  --format bwk3                 read the legacy BWK3 format; without it the
+                                reader expects BWK5 and never guesses
 
 token inspect:
   --token TOKEN | --token-file FILE
@@ -116,6 +119,24 @@ object seal / object open:
   line, then the envelope on the next line. A file without that header is
   refused, so `object open` never guesses at a bare envelope or a plaintext
   file. Expiry, rotation and KDF options work as they do for encrypt/decrypt.
+
+migrate:
+  --input FILE                  a file of BWK3 envelopes, one per line
+                                (default: standard input)
+  --out FILE                    write the migrated envelopes to FILE
+                                (default: standard output)
+  --recipient-public-key-file FILE
+                                re-seal to this BWK5-HYB recipient key instead
+                                of BWK5-SYM; the symmetric keys still open the
+                                old data
+  --key-id LABEL                use this key id for the new envelopes (default:
+                                each envelope keeps its old id)
+
+  Reads each BWK3 envelope with the old (symmetric) keys and writes the same
+  plaintext as a BWK5 envelope. The old creation time and expiry are carried
+  over unless --ttl-seconds or --expires-at replaces them. Every failure is
+  reported on standard error with its line number, and the command exits 1 if
+  any envelope failed; it never silently skips one.
 
 password strength:
   PASSWORD (positional) or one line on standard input
@@ -400,6 +421,16 @@ Examples:
                 (parse-integer-option expires "--expires-at")
                 #f))))
 
+(define (seal-format-option options)
+  "Return the format an opening command reads: 'bwk5 by default, 'bwk3 when
+   --format bwk3 is given. Any other value is refused, so a typo never silently
+   reads the other format. There is no auto-detection."
+  (let ((value (opt options "format")))
+    (cond ((not value) 'bwk5)
+          ((string=? value "bwk5") 'bwk5)
+          ((string=? value "bwk3") 'bwk3)
+          (else (cli-error "--format must be bwk5 or bwk3")))))
+
 (define (open-policy-args options)
   "Return four values for opening: whether to enforce expiry (the default, turned
    off by --allow-expired), the optional --max-age-seconds rotation policy, and
@@ -680,6 +711,8 @@ Examples:
                                               #:encryption-key encryption-key
                                               #:signing-key signing-key
                                               #:keyring keyring
+                                              #:seal-format
+                                              (seal-format-option options)
                                               #:enforce-expiry? enforce-expiry?
                                               #:max-age-seconds
                                               max-age-seconds
@@ -774,6 +807,8 @@ Examples:
                                              #:encryption-key encryption-key
                                              #:signing-key signing-key
                                              #:keyring keyring
+                                             #:seal-format
+                                             (seal-format-option options)
                                              #:enforce-expiry?
                                              enforce-expiry?
                                              #:max-age-seconds
@@ -841,6 +876,8 @@ Examples:
                                 #:encryption-key encryption-key
                                 #:signing-key signing-key
                                 #:keyring keyring
+                                #:seal-format
+                                (seal-format-option options)
                                 #:recipient-public-key recipient-public-key
                                 #:recipient-secret-key recipient-secret-key
                                 #:enforce-expiry? enforce-expiry?
@@ -864,6 +901,70 @@ Examples:
       ((seal) (object-seal options))
       ((open) (object-open options))
       (else (cli-error "object: unknown subcommand '~a'" (car args))))))
+
+;; ====== migrate command ======
+;;
+;; Migration is a read-then-write over stored data: the old envelope is opened
+;; with the BWK3 keys, its plaintext is sealed again as BWK5, and every failure
+;; is reported with the line that caused it. There is no detection and no
+;; fallback: the operator says "these are BWK3", and an envelope that is not
+;; BWK3 fails as loudly as one whose keys are wrong.
+
+(define (migrate-command options)
+  (let-values (((encryption-key signing-key keyring _key-id)
+                (require-keys options)))
+    (let-values (((ttl-seconds expires-at) (expiry-args options)))
+      (let* ((recipient-public-key
+              (and (opt options "recipient-public-key-file")
+                   (assoc-ref (read-bwk5-key-file-here
+                               options "recipient-public-key-file")
+                              'public-key)))
+             (text (if (opt options "input")
+                       (read-file (opt options "input"))
+                       (read-stdin-string)))
+             (lines (string-split text #\newline)))
+        (let loop ((rest lines) (number 1) (migrated '()) (failures 0))
+          (if (null? rest)
+              (let ((output (string-join (reverse migrated) "\n")))
+                (if (opt options "out")
+                    (write-file (opt options "out")
+                                (if (string-null? output)
+                                    ""
+                                    (string-append output "\n")))
+                    (unless (string-null? output)
+                      (display output)
+                      (newline)))
+                ;; A partial batch is still written, but the exit code says the
+                ;; run was not clean, so a script cannot mistake it for one.
+                (when (> failures 0)
+                  (cli-error "~a envelope(s) could not be migrated"
+                             failures)))
+              (let ((line (string-trim-both (car rest))))
+                (if (string-null? line)
+                    (loop (cdr rest) (+ number 1) migrated failures)
+                    (let ((result
+                           (attempt
+                            (lambda ()
+                              (reseal-envelope
+                               #:sealed line
+                               #:encryption-key encryption-key
+                               #:signing-key signing-key
+                               #:keyring keyring
+                               #:recipient-public-key recipient-public-key
+                               #:key-id (opt options "key-id")
+                               #:ttl-seconds ttl-seconds
+                               #:expires-at expires-at
+                               #:kdf (kdf-option options))))))
+                      (if result
+                          (loop (cdr rest) (+ number 1)
+                                (cons result migrated) failures)
+                          (begin
+                            (format (current-error-port)
+                                    "line ~a: ~a~%"
+                                    number
+                                    (failure-detail "could not migrate"))
+                            (loop (cdr rest) (+ number 1) migrated
+                                  (+ failures 1)))))))))))))
 
 ;; ====== password command ======
 
@@ -969,6 +1070,11 @@ Examples:
         ((equal? (car args) "key") (dispatch-key (cdr args)))
         ((equal? (car args) "token") (dispatch-token (cdr args)))
         ((equal? (car args) "object") (dispatch-object (cdr args)))
+        ((equal? (car args) "migrate")
+         (let-values (((options positionals) (parse-options (cdr args))))
+           (when (pair? positionals)
+             (cli-error "migrate: unexpected argument '~a'" (car positionals)))
+           (migrate-command options)))
         ((equal? (car args) "password") (dispatch-password (cdr args)))
         (else (cli-error "unknown command '~a'; see 'bewaking help'"
                          (car args)))))

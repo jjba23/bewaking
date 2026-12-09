@@ -48,6 +48,8 @@
             kdf-decrypt
             gcm-encrypt
             gcm-decrypt
+            gcm-seal-raw
+            gcm-open-raw
             pkcs7-pad
             pkcs7-unpad
             aes-256-cbc-encrypt
@@ -1977,6 +1979,135 @@
    (unsigned-integer->u32-bytes (assoc-ref spec 'iterations))
    (unsigned-integer->u32-bytes (assoc-ref spec 'parallelism))))
 
+(define (gcm-prefix spec salt nonce)
+  "Return the derivation prefix a sealed payload records before its ciphertext:
+   the KDF identifier, the Argon2id parameters when there are any, the salt and
+   the nonce, in that order."
+  (bytes-concatenate (make-bytevector 1 (gcm-kdf-id spec))
+                     (if (eq? (assoc-ref spec 'kdf) 'argon2id)
+                         (gcm-argon2id-parameters spec)
+                         (make-bytevector 0 0))
+                     salt
+                     nonce))
+
+(define* (gcm-parse-prefix raw offset
+                           #:key
+                           (max-memory-kib default-open-max-memory-kib)
+                           (max-iterations default-open-max-iterations))
+  "Read the derivation prefix of the sealed payload that starts at @var{offset}
+   in @var{raw}, returning four values: the derivation spec, the salt, the
+   nonce and the offset where the ciphertext begins.
+
+   The recorded parameters are checked before a key is derived from them, so a
+   body that claims an Argon2id cost above @var{max-memory-kib} or
+   @var{max-iterations} is refused rather than paid."
+  (let ((length (bytevector-length raw)))
+    (unless (> length offset)
+      (error "bewaking: truncated GCM sealed payload."))
+    (case (bytevector-u8-ref raw offset)
+      ((1)
+       (let* ((salt-offset (+ offset 1))
+              (nonce-offset (+ salt-offset gcm-salt-length))
+              (body-offset (+ nonce-offset gcm-nonce-length)))
+         (unless (>= length (+ body-offset gcm-tag-length))
+           (error "bewaking: truncated GCM sealed payload."))
+         (values (list (cons 'kdf 'pbkdf2))
+                 (bytevector-slice raw salt-offset nonce-offset)
+                 (bytevector-slice raw nonce-offset body-offset)
+                 body-offset)))
+      ((2)
+       (let* ((parameters-offset (+ offset 1))
+              (salt-offset (+ parameters-offset 12))
+              (nonce-offset (+ salt-offset gcm-salt-length))
+              (body-offset (+ nonce-offset gcm-nonce-length)))
+         (unless (>= length (+ body-offset gcm-tag-length))
+           (error "bewaking: truncated Argon2id sealed payload."))
+         (let ((memory-kib (u32-bytes->unsigned-integer raw parameters-offset))
+               (iterations (u32-bytes->unsigned-integer raw
+                                                        (+ parameters-offset 4)))
+               (parallelism (u32-bytes->unsigned-integer raw
+                                                         (+ parameters-offset
+                                                            8))))
+           (check-open-cost memory-kib iterations max-memory-kib max-iterations)
+           (validate-argon2id-parameters memory-kib iterations parallelism)
+           (values (list (cons 'kdf 'argon2id)
+                         (cons 'memory-kib memory-kib)
+                         (cons 'iterations iterations)
+                         (cons 'parallelism parallelism))
+                   (bytevector-slice raw salt-offset nonce-offset)
+                   (bytevector-slice raw nonce-offset body-offset)
+                   body-offset))))
+      (else
+       (error
+        (format #f
+                "bewaking: unknown key-derivation id ~a in a sealed payload."
+                (bytevector-u8-ref raw offset)))))))
+
+(define* (gcm-seal-raw plaintext key #:key (kdf default-kdf) salt nonce
+                       associated-data (authenticate-prefix? #f))
+  "Seal the bytevector @var{plaintext} under the string @var{key} and return the
+   raw sealed payload: the derivation prefix (the KDF identifier, its
+   parameters, the salt and the nonce) followed by the GCM ciphertext and tag.
+
+   #:key salt:            the 16 salt bytes to use; defaults to fresh random
+                          bytes.
+   #:key nonce:           the 12 nonce bytes to use; defaults to fresh random
+                          bytes. It must never repeat under the same key.
+   #:key associated-data: optional bytevector authenticated with the ciphertext
+                          but stored by the caller; #f authenticates nothing.
+   #:key authenticate-prefix?: when #t the derivation prefix is authenticated
+                          too, after @var{associated-data}. That is what binds
+                          a BWK5 body's KDF identifier and parameters, which
+                          BWK3 left outside the tag."
+  (let* ((spec (kdf-spec kdf))
+         (salt (or salt (random-bytes gcm-salt-length)))
+         (nonce (or nonce (random-bytes gcm-nonce-length))))
+    (unless (= (bytevector-length salt) gcm-salt-length)
+      (error
+       (format #f "bewaking: a GCM salt must be ~a bytes long."
+               gcm-salt-length)))
+    (unless (= (bytevector-length nonce) gcm-nonce-length)
+      (error
+       (format #f "bewaking: a GCM nonce must be ~a bytes long."
+               gcm-nonce-length)))
+    (let* ((prefix (gcm-prefix spec salt nonce))
+           (authenticated
+            (if authenticate-prefix?
+                (bytes-concatenate (or associated-data (make-bytevector 0 0))
+                                   prefix)
+                associated-data))
+           (derived-key (derive-key-material spec key salt key-length))
+           (sealed (aes-256-gcm-encrypt derived-key nonce plaintext
+                                        authenticated)))
+      (bytes-concatenate prefix sealed))))
+
+(define* (gcm-open-raw raw key #:key (offset 0) associated-data
+                       (authenticate-prefix? #f)
+                       (max-memory-kib default-open-max-memory-kib)
+                       (max-iterations default-open-max-iterations))
+  "Open the raw sealed payload that starts at @var{offset} in @var{raw} under
+   the string @var{key}, returning the plaintext bytevector.
+
+   The derivation prefix is read from the bytes, and its recorded cost is
+   bounded before a key is derived, exactly as `gcm-decrypt' does.
+   @var{associated-data} and @var{authenticate-prefix?} must match what the
+   sealer passed."
+  (call-with-values
+      (lambda ()
+        (gcm-parse-prefix raw offset
+                          #:max-memory-kib max-memory-kib
+                          #:max-iterations max-iterations))
+    (lambda (spec salt nonce body-offset)
+      (let* ((prefix (bytevector-slice raw offset body-offset))
+             (authenticated
+              (if authenticate-prefix?
+                  (bytes-concatenate (or associated-data (make-bytevector 0 0))
+                                     prefix)
+                  associated-data))
+             (sealed (bytevector-slice raw body-offset (bytevector-length raw)))
+             (derived-key (derive-key-material spec key salt key-length)))
+        (aes-256-gcm-decrypt derived-key nonce sealed authenticated)))))
+
 (define* (gcm-encrypt plaintext key #:key (kdf default-kdf) salt nonce
                       associated-data)
   "Seal the bytevector @var{plaintext} under the string @var{key}, deriving the
@@ -1991,39 +2122,9 @@
    #:key associated-data: optional bytevector that is authenticated together
                           with the ciphertext but stored by the caller. Opening
                           requires the identical bytes."
-  (let* ((spec (kdf-spec kdf))
-         (name (assoc-ref spec 'kdf))
-         (salt (or salt (random-bytes gcm-salt-length)))
-         (nonce (or nonce (random-bytes gcm-nonce-length))))
-    (unless (= (bytevector-length salt) gcm-salt-length)
-      (error
-       (format #f "bewaking: a GCM salt must be ~a bytes long."
-               gcm-salt-length)))
-    (unless (= (bytevector-length nonce) gcm-nonce-length)
-      (error
-       (format #f "bewaking: a GCM nonce must be ~a bytes long."
-               gcm-nonce-length)))
-    (let* ((derived-key (derive-key-material spec key salt key-length))
-           (header (bytes-concatenate (make-bytevector 1 (gcm-kdf-id spec))
-                                      (if (eq? name 'argon2id)
-                                          (gcm-argon2id-parameters spec)
-                                          (make-bytevector 0 0))
-                                      salt
-                                      nonce))
-           (sealed (aes-256-gcm-encrypt derived-key nonce plaintext
-                                        associated-data)))
-      (bytes->base16 (bytes-concatenate header sealed)))))
-
-(define (gcm-open-body raw offset spec key associated-data)
-  "Read the salt, nonce and ciphertext that start at @var{offset} in @var{raw},
-   derive the key with @var{spec} and return the plaintext bytevector."
-  (let* ((nonce-offset (+ offset gcm-salt-length))
-         (body-offset (+ nonce-offset gcm-nonce-length))
-         (salt (bytevector-slice raw offset nonce-offset))
-         (nonce (bytevector-slice raw nonce-offset body-offset))
-         (sealed (bytevector-slice raw body-offset (bytevector-length raw)))
-         (derived-key (derive-key-material spec key salt key-length)))
-    (aes-256-gcm-decrypt derived-key nonce sealed associated-data)))
+  (bytes->base16 (gcm-seal-raw plaintext key
+                               #:kdf kdf #:salt salt #:nonce nonce
+                               #:associated-data associated-data)))
 
 (define* (gcm-decrypt sealed key #:key associated-data
                        (max-memory-kib default-open-max-memory-kib)
@@ -2043,34 +2144,10 @@
    authentication tag does not match — as happens with a wrong key, altered
    ciphertext, or associated data that is not the same as when the payload was
    sealed."
-  (let* ((raw (base16->bytes sealed))
-         (length (bytevector-length raw))
-         (minimum (+ 1 gcm-salt-length gcm-nonce-length gcm-tag-length)))
-    (unless (>= length minimum)
-      (error "bewaking: truncated GCM sealed payload."))
-    (case (bytevector-u8-ref raw 0)
-      ((1)
-       (gcm-open-body raw 1 'pbkdf2 key associated-data))
-      ((2)
-       (let ((parameter-length 12))
-         (unless (>= length (+ minimum parameter-length))
-           (error "bewaking: truncated Argon2id sealed payload."))
-         (let ((memory-kib (u32-bytes->unsigned-integer raw 1))
-               (iterations (u32-bytes->unsigned-integer raw 5))
-               (parallelism (u32-bytes->unsigned-integer raw 9)))
-           (check-open-cost memory-kib iterations max-memory-kib max-iterations)
-           (validate-argon2id-parameters memory-kib iterations parallelism)
-           (gcm-open-body raw (+ 1 parameter-length)
-                          (list (cons 'kdf 'argon2id)
-                                (cons 'memory-kib memory-kib)
-                                (cons 'iterations iterations)
-                                (cons 'parallelism parallelism))
-                          key associated-data))))
-      (else
-       (error
-        (format #f
-                "bewaking: unknown key-derivation id ~a in a sealed payload."
-                (bytevector-u8-ref raw 0)))))))
+  (gcm-open-raw (base16->bytes sealed) key
+                #:associated-data associated-data
+                #:max-memory-kib max-memory-kib
+                #:max-iterations max-iterations))
 
 ;; ====== OpenSSL-compatible sealing ======
 ;;

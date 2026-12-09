@@ -9,6 +9,7 @@
   #:use-module (ice-9 regex)
   #:use-module (ice-9 string-fun)
   #:use-module (ice-9 textual-ports)
+  #:use-module (json)
   #:use-module (bewaking cli)
   #:use-module (bewaking password))
 
@@ -75,7 +76,7 @@
            (token (string-trim-right (cli-out generated)))
            (tampered (flip-hex-digit token (quotient (string-length token) 2)))
            (relabelled (string-replace-substring
-                        token "BWK3.2026a." "BWK3.a-label-nobody-configured."))
+                        token "BWK5.2026a." "BWK5.a-label-nobody-configured."))
            (with-edited-body
             (cli-refusal-state (list "token" "decrypt" "--token" tampered
                                      "--keyring" keyring-file)))
@@ -114,7 +115,7 @@
                                    "--signing-key" signing-key))))
     (and (= 0 (cli-code generated))
          (> (string-length token) 0)
-         (and (string-contains token "BWK3.") #t)
+         (and (string-contains token "BWK5.") #t)
          (= 0 (cli-code decrypted))
          (and (string-contains (cli-out decrypted) "owner-id") #t)
          (and (string-contains (cli-out decrypted) "owner-1") #t))))
@@ -151,7 +152,7 @@
                                  "--signing-key" "wrong"))))
       (delete-file keyring-file)
       (and (= 0 (cli-code generated))
-           (and (string-contains token "BWK3.2026a.") #t)
+           (and (string-contains token "BWK5.2026a.") #t)
            (= 0 (cli-code opened))
            (and (string-contains (cli-out opened) "owner-id") #t)
            (= 1 (cli-code wrong))))))
@@ -167,7 +168,7 @@
   (let* ((generated (token-with-expiry-at "1000"))
          (token (string-trim-right (cli-out generated))))
     (and (= 0 (cli-code generated))
-         (and (string-contains token "BWK3.") #t)
+         (and (string-contains token "BWK5.") #t)
          (= 1 (cli-code (run-cli (list "token" "decrypt"
                                        "--token" token
                                        "--encryption-key" encryption-key
@@ -211,7 +212,7 @@
          (token (string-trim-right (cli-out generated)))
          (inspected (run-cli (list "token" "inspect" "--token" token))))
     (and (= 0 (cli-code inspected))
-         (and (string-contains (cli-out inspected) "version:    BWK3") #t)
+         (and (string-contains (cli-out inspected) "version:    BWK5") #t)
          (and (string-contains (cli-out inspected) "key-id:     default") #t)
          (and (string-contains (cli-out inspected) "expires-at: never") #t)
          (and (string-contains (cli-out inspected) "expired:    no") #t))))
@@ -268,7 +269,7 @@
         (delete-file payload-file)
         (delete-file sealed-file)
         (and (= 0 (cli-code encrypted))
-             (and (string-contains (cli-out encrypted) "BWK3.") #t)
+             (and (string-contains (cli-out encrypted) "BWK5.") #t)
              (= 0 (cli-code decrypted))
              (and (string-contains (cli-out decrypted) "(name . Joe)") #t)
              (and (string-contains (cli-out decrypted) "(score . 7)") #t))))))
@@ -399,7 +400,7 @@
 ;; ====== Key derivation, tampering and dropped formats ======
 
 ;; A BWK2 token of the right shape: version tag, key id, timestamps, body and
-;; MAC. The library only reads BWK3 now, so the CLI must refuse it rather than
+;; MAC. The library only reads BWK5 now, so the CLI must refuse it rather than
 ;; `inspect` it as a live session or `decrypt` it with the keys that sealed it.
 (define legacy-bwk2-token
   "BWK2.2026a.1791715315.1791718915.3d3d774f3141672b664b4e6b77436a364939715936726c6b4e6e4d334c41476d744a37445a5831483663482b4e7a76653174626d556a2f426d4f647779384e773066495476422b4141794265312f31586b56476473463255.acb8a942c0cb195c275de2d89b4c984479437f1f6d62a097650fb395087e8ae1")
@@ -429,7 +430,7 @@
                                    "--encryption-key" encryption-key
                                    "--signing-key" signing-key))))
     (and (= 0 (cli-code generated))
-         (and (string-contains token "BWK3.") #t)
+         (and (string-contains token "BWK5.") #t)
          (= 0 (cli-code decrypted))
          (and (string-contains (cli-out decrypted) "owner-1") #t))))
 
@@ -466,6 +467,41 @@
 (define (object-without-keys-refused?)
   (= 1 (cli-code (run-cli '("object" "encrypt")))))
 
+(define (bwk3-token-vector)
+  "The recorded BWK3 token, and the keys that open it, from the pinned vectors."
+  (let ((vectors (call-with-input-file "resources/vectors/bwk3-vectors.json"
+                    json->scm)))
+    (vector-ref (cdr (assoc "tokens" vectors)) 0)))
+
+(define (legacy-token-only-with-format?)
+  ;; The default reader must refuse a BWK3 token; --format bwk3 must open it.
+  ;; This is the CLI half of issue #9, tied to the pinned vector rather than to
+  ;; a fixture invented here.
+  (let* ((vector (bwk3-token-vector))
+         (token (cdr (assoc "token" vector)))
+         (key-args (list "--encryption-key"
+                         (cdr (assoc "encryptionKey" vector))
+                         "--signing-key"
+                         (cdr (assoc "signingKey" vector))))
+         (default (run-cli
+                   (append (list "token" "decrypt" "--token" token)
+                           key-args)))
+         (legacy (run-cli
+                  (append (list "token" "decrypt" "--token" token
+                                "--format" "bwk3")
+                          key-args))))
+    (and (= 1 (cli-code default))
+         (= 0 (cli-code legacy))
+         (and (string-contains (cli-out legacy) "owner-1") #t))))
+
+(define (bwk5-token-not-read-as-legacy?)
+  (let* ((generated (token-generate))
+         (token (string-trim-right (cli-out generated))))
+    (= 1 (cli-code (run-cli (list "token" "decrypt" "--token" token
+                                  "--format" "bwk3"
+                                  "--encryption-key" encryption-key
+                                  "--signing-key" signing-key))))))
+
 (define format-policy-suite
   (suite "CLI key derivation and dropped formats"
          (test "the key derivation is chosen when sealing and read back when opening"
@@ -480,6 +516,11 @@
                             #:name "a BWK2 token cannot be decrypted or inspected")
                (assert-true (legacy-token-refused? "")
                             #:name "an empty token is refused"))
+         (test "a BWK3 token is read only with --format bwk3"
+               (assert-true (legacy-token-only-with-format?)
+                            #:name "the default reader refuses BWK3 and --format bwk3 opens it")
+               (assert-true (bwk5-token-not-read-as-legacy?)
+                            #:name "the legacy reader refuses a BWK5 token"))
          (test "tampering and missing arguments are refused"
                (assert-true (tampered-token-refused?)
                             #:name "an edited token exits with 1")
@@ -753,7 +794,7 @@ exit 3\n")))
       (delete-file sealed)
       (and (= 0 (cli-code sealed-result))
            (string-null? (cli-out sealed-result))
-           (if (string-prefix? "bewaking-sealed 1\nBWK3." text) #t #f)
+           (if (string-prefix? "bewaking-sealed 1\nBWK5." text) #t #f)
            ;; A sealed file holds a credential, so it is created for its owner
            ;; alone, whatever the umask says.
            (= #o600 mode)
@@ -1032,8 +1073,62 @@ exit 3\n")))
                                             "--recipient-key-file" (car pair))))
                   #:name "the pair is not a sealing input")))))
 
+;; ====== migrate ======
+
+(define (write-lines-file path lines)
+  (call-with-output-file path
+    (lambda (port)
+      (for-each (lambda (line) (display line port) (newline port)) lines))))
+
+(define (bwk3-key-args)
+  (let ((vector (bwk3-token-vector)))
+    (list "--encryption-key" (cdr (assoc "encryptionKey" vector))
+          "--signing-key" (cdr (assoc "signingKey" vector)))))
+
+(define (migrated-token-round-trips?)
+  ;; The recorded BWK3 token is migrated to BWK5 and then opened by the default
+  ;; reader, so migration is read-then-write and not a special-cased format.
+  (let* ((input (temp-path))
+         (token (cdr (assoc "token" (bwk3-token-vector))))
+         (key-args (bwk3-key-args)))
+    (write-lines-file input (list token))
+    (let* ((migrated (run-cli (append (list "migrate" "--input" input)
+                                      key-args)))
+           (new-token (string-trim-right (cli-out migrated)))
+           (decrypted (run-cli (append (list "token" "decrypt"
+                                             "--token" new-token)
+                                       key-args))))
+      (delete-file input)
+      (and (= 0 (cli-code migrated))
+           (string-prefix? "BWK5." new-token)
+           (= 0 (cli-code decrypted))
+           (and (string-contains (cli-out decrypted) "owner-1") #t)))))
+
+(define (migrate-reports-failures?)
+  ;; One bad line and one good line: the good one is written, the bad one is
+  ;; named on standard error, and the exit code says the batch was not clean.
+  (let* ((input (temp-path))
+         (token (cdr (assoc "token" (bwk3-token-vector))))
+         (key-args (bwk3-key-args)))
+    (write-lines-file input (list "not-an-envelope" token))
+    (let ((result (run-cli-with-error
+                   (append (list "migrate" "--input" input) key-args))))
+      (delete-file input)
+      (and (= 1 (list-ref result 2))
+           (if (string-contains (list-ref result 1) "line 1") #t #f)
+           (string-prefix? "BWK5." (string-trim-right (car result)))))))
+
+(define migration-suite
+  (suite "CLI migration"
+         (test "migrate turns BWK3 data into a token the default reader opens"
+               (assert-true (migrated-token-round-trips?)
+                            #:name "the migrated token round-trips through token decrypt"))
+         (test "migrate reports every failure and never skips one"
+               (assert-true (migrate-reports-failures?)
+                            #:name "the bad line is reported, the good one is written, and the exit code is 1"))))
+
 (define (spec)
   (veritas-run dispatch-suite token-suite object-suite password-suite
                rotation-metadata-suite format-policy-suite
                password-hashing-suite cli-surface-suite keygen-suite
-               sealed-file-cli-suite recipient-cli-suite))
+               sealed-file-cli-suite recipient-cli-suite migration-suite))

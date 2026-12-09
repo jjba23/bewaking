@@ -70,3 +70,35 @@ guix shell -m manifest.scm -- guile -L ./src \
 
 The file is MIT licensed.  The secret key is test data, not a secret: it exists
 to open these three envelopes and nothing else.
+
+* BWK5-SYM envelope vectors
+:PROPERTIES:
+:CUSTOM_ID: bwk5-sym-envelope-vectors
+:END:
+
+=bwk5-sym-vectors.json= holds the symmetric suite: the two shared keys and three
+envelopes -- the empty payload, a sentence, and one under Argon2id -- each with
+its plaintext, its header, its derivation and the three values the sealer drew.
+
+Sealing is deterministic once those draws are fixed, so unlike the hybrid file
+this one pins the *seal* path as well as the open path:
+
+| Field                         | Meaning                                                   |
+|-------------------------------+-----------------------------------------------------------|
+| =encryptionKey=, =signingKey= | the two keys, as the text bytes this format hashes        |
+| =kdf=, =kdfParameters=        | the derivation for both layers                            |
+| =randomDraws=                 | the inner salt, the GCM salt and the nonce, in draw order |
+| =header=, =envelope=          | the expected header and bytes                             |
+
+The file is written by =generate-bwk5-sym-vectors.scm=, which reproduces the
+draws, seals, opens, and refuses to print an envelope that does not open:
+
+#+begin_src shell
+guix shell -m manifest.scm -- guile -L ./src \
+  resources/vectors/generate-bwk5-sym-vectors.scm \
+  > resources/vectors/bwk5-sym-vectors.json
+#+end_src
+
+The suite reproduces every byte and opens it again, and the independent reader
+in [[file:../interop/README.org][resources/interop]] opens the same envelopes
+from the specification.  The file is MIT licensed.

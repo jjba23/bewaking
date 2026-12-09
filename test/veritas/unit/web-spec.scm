@@ -281,8 +281,8 @@
                (assert-equal #:expect "/dashboard"
                              #:got (assoc-ref (a-session) 'location)
                              #:name "the redirect target is the dashboard")
-               (assert-true (string-prefix? "BWK3." (session-token))
-                            #:name "the cookie value is a BWK3 envelope")
+               (assert-true (string-prefix? "BWK5." (session-token))
+                            #:name "the cookie value is a BWK5 envelope")
                (assert-equal #:expect cookie-name #:got (cookie-field 'name)
                              #:name "the cookie is named as documented")
                (assert-true (cookie-field 'http-only)
@@ -356,7 +356,7 @@
                              #:got (browser-status (tampered (session-token)))
                              #:name "a tampered cookie is refused")
                (assert-equal #:expect 302
-                             #:got (browser-status "BWK3.a.b.c.d")
+                             #:got (browser-status "BWK5.a.b.c.d")
                              #:name "a cookie that is not a real envelope is refused")
                (assert-equal #:expect 302
                              #:got (browser-status "not-a-token")
@@ -427,7 +427,7 @@
 (define sealed-object-suite
   (suite "Web chapter: sealed objects as stateless state"
          (test "a password-reset link round-trips with no table row"
-               (assert-true (string-prefix? "BWK3." (sealed-reset-link "u-1"))
+               (assert-true (string-prefix? "BWK5." (sealed-reset-link "u-1"))
                             #:name "the link is a sealed envelope")
                (assert-equal #:expect '((user . "u-1") (action . reset-password))
                              #:got (read-reset-link (sealed-reset-link "u-1"))
@@ -487,9 +487,9 @@
 (define rotation-suite
   (suite "Web chapter: keys, rotation and revocation"
          (test "rotation needs no downtime and no forced logout"
-               (assert-true (string-prefix? "BWK3.2025b." (keyring-session "2025b"))
+               (assert-true (string-prefix? "BWK5.2025b." (keyring-session "2025b"))
                             #:name "the key id is embedded in the envelope")
-               (assert-true (string-prefix? "BWK3.2026a." (keyring-session "2026a"))
+               (assert-true (string-prefix? "BWK5.2026a." (keyring-session "2026a"))
                             #:name "new logins are sealed with the current key")
                (assert-true (opens-with-keyring? (keyring-session "2025b")
                                                  current-keyring)
@@ -520,7 +520,7 @@
 (define audit-suite
   (suite "Web chapter: auditing what is safe to log"
          (test "the envelope header is readable with no keys at all"
-               (assert-equal #:expect "BWK3" #:got (session-metadata-field 'version)
+               (assert-equal #:expect "BWK5" #:got (session-metadata-field 'version)
                              #:name "the version is reported for the log")
                (assert-equal #:expect default-key-id
                              #:got (session-metadata-field 'key-id)
@@ -557,8 +557,8 @@
                              #:name "an unparseable cookie yields no metadata")
                (assert-false (audit '())
                              #:name "a missing cookie yields no metadata")
-               (assert-false (envelope-metadata #:sealed "BWK3.not.a.header")
-                             #:name "a malformed BWK3 value yields no metadata"))))
+               (assert-false (envelope-metadata #:sealed "BWK5.not.a.header")
+                             #:name "a malformed BWK5 value yields no metadata"))))
 
 (define (spec)
   (veritas-run sign-in-suite protected-route-suite sealed-object-suite

@@ -46,7 +46,22 @@ SALT_LABEL = b"bewaking/BWK5/HYB/v1/salt"
 KEYS_LABEL = b"bewaking/BWK5/HYB/v1/keys"
 COMMIT_LABEL = b"bewaking/BWK5/HYB/v1/commit"
 
+SUITE_SYM = 0x01
 SUITE_HYB = 0x02
+
+# BWK5-SYM, docs/wire.org "The BWK5-SYM body": the same derivation identifiers
+# BWK3 recorded, with the salt and nonce in the body prefix.
+KDF_PBKDF2 = 1
+KDF_ARGON2ID = 2
+PBKDF2_ITERATIONS = 10000
+SYM_SALT_LEN = 16
+ARGON2_PARAM_LEN = 12
+# The cost a reader will pay before the tag can be checked, as the Guile
+# library bounds it. A tampered Argon2id parameter is refused here rather than
+# handed to OpenSSL.
+MAX_MEMORY_KIB = 262144
+MAX_ITERATIONS = 16
+
 MLKEM_EK_LEN = 1184
 MLKEM_DK_LEN = 2400
 MLKEM_CT_LEN = 1088
@@ -479,6 +494,199 @@ def open_envelope(envelope, public_key_hex, secret_key_hex):
 
 
 # --------------------------------------------------------------------------
+# BWK5-SYM, suite 0x01: docs/wire.org "The BWK5-SYM body"
+# --------------------------------------------------------------------------
+
+def pbkdf2_sha256(password, salt, length, iterations=PBKDF2_ITERATIONS):
+    return hashlib.pbkdf2_hmac("sha256", password, salt, iterations, length)
+
+
+def argon2id_derive(password, salt, length, memory_kib, iterations, parallelism):
+    """Argon2id through OpenSSL 3.2's KDF, the platform primitive.
+
+    The Guile library uses libgcrypt; both implement RFC 9106, and the suite
+    pins that with the RFC's vector. ``-binary`` keeps the result raw bytes.
+    """
+    argv = [
+        "openssl", "kdf", "-binary", "-keylen", str(length),
+        "-kdfopt", "hexpass:" + password.hex(),
+        "-kdfopt", "hexsalt:" + salt.hex(),
+        "-kdfopt", "iter:" + str(iterations),
+        "-kdfopt", "lanes:" + str(parallelism),
+        "-kdfopt", "memcost:" + str(memory_kib),
+        "ARGON2ID",
+    ]
+    try:
+        done = subprocess.run(argv, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = getattr(exc, "stderr", b"") or b""
+        raise Refused("argon2id: openssl refused the parameters (%s)"
+                      % detail.decode("utf-8", "replace").strip())
+    if len(done.stdout) != length:
+        raise Refused("argon2id: %d bytes, not %d" % (len(done.stdout), length))
+    return done.stdout
+
+
+def parse_sym_body(raw):
+    """Split the suite 0x01 raw body and its derivation prefix.
+
+    The prefix end is where the ciphertext starts, so ``raw[:prefix_end]`` is
+    the body bytes the associated data covers.
+    """
+    if len(raw) < 2:
+        raise Refused("body: %d bytes cannot hold a suite and a KDF id" % len(raw))
+    suite, kdf_id = raw[0], raw[1]
+    if suite != SUITE_SYM:
+        raise Refused("body: suite 0x%02x, not 0x01 (BWK5-SYM)" % suite)
+
+    at = 2
+    parameters = None
+    if kdf_id == KDF_ARGON2ID:
+        if len(raw) < at + ARGON2_PARAM_LEN:
+            raise Refused("body: truncated Argon2id parameters")
+        memory = int.from_bytes(raw[at:at + 4], "big")
+        iterations = int.from_bytes(raw[at + 4:at + 8], "big")
+        lanes = int.from_bytes(raw[at + 8:at + 12], "big")
+        at += ARGON2_PARAM_LEN
+        parameters = (memory, iterations, lanes)
+        # A parameter is outside the tag until the derivation is paid for, so
+        # the cost is bounded first, exactly as the Guile reader does.
+        if memory > MAX_MEMORY_KIB or iterations > MAX_ITERATIONS or lanes < 1:
+            raise Refused("body: Argon2id cost %d KiB x %d x %d is above the ceiling"
+                          % (memory, iterations, lanes))
+    elif kdf_id != KDF_PBKDF2:
+        raise Refused("body: KDF id %d is neither PBKDF2 nor Argon2id" % kdf_id)
+
+    if len(raw) < at + SYM_SALT_LEN + NONCE_LEN + TAG_LEN:
+        raise Refused("body: truncated before the salt, nonce or tag")
+    salt = raw[at:at + SYM_SALT_LEN]
+    at += SYM_SALT_LEN
+    nonce = raw[at:at + NONCE_LEN]
+    at += NONCE_LEN
+    return {
+        "suite": suite,
+        "kdf_id": kdf_id,
+        "parameters": parameters,
+        "salt": salt,
+        "nonce": nonce,
+        "prefix_end": at,
+        "ciphertext": raw[at:-TAG_LEN],
+        "tag": raw[-TAG_LEN:],
+    }
+
+
+def sym_outer_key(fields, signing_key):
+    if fields["kdf_id"] == KDF_PBKDF2:
+        return pbkdf2_sha256(signing_key.encode("utf-8"), fields["salt"], 32)
+    memory, iterations, lanes = fields["parameters"]
+    return argon2id_derive(signing_key.encode("utf-8"), fields["salt"], 32,
+                           memory, iterations, lanes)
+
+
+def inner_key_iv(inner, encryption_key):
+    """Return the CBC key and IV the inner OpenSSL-compatible seal records."""
+    if inner[:8] == b"Salted__":
+        salt = inner[8:16]
+        body = inner[16:]
+        material = pbkdf2_sha256(encryption_key.encode("utf-8"), salt, 48)
+    elif inner[:8] == b"Argon2id":
+        salt = inner[8:24]
+        if len(inner) < 36:
+            raise Refused("inner seal: truncated Argon2id parameters")
+        memory = int.from_bytes(inner[24:28], "big")
+        iterations = int.from_bytes(inner[28:32], "big")
+        lanes = int.from_bytes(inner[32:36], "big")
+        body = inner[36:]
+        material = argon2id_derive(encryption_key.encode("utf-8"), salt, 48,
+                                   memory, iterations, lanes)
+    else:
+        raise Refused("inner seal: no Salted__ or Argon2id header")
+    return material[:32], material[32:], body
+
+
+def open_sym_envelope(envelope, encryption_key, signing_key):
+    """Return the plaintext of a BWK5-SYM envelope, or raise Refused."""
+    version, key_id, created_at, expires_at, body = split_envelope(envelope)
+    header = ".".join([version, key_id, created_at, expires_at]).encode("ascii")
+    raw = b64url_decode(u3(body))
+    fields = parse_sym_body(raw)
+
+    # The tag covers the header and every body byte before the ciphertext, so
+    # the suite, the KDF id, its parameters, the salt and the nonce cannot be
+    # edited without the tag failing.
+    associated = header + raw[:fields["prefix_end"]]
+    k_outer = sym_outer_key(fields, signing_key)
+    inner_text = aes_gcm_open(k_outer, fields["nonce"], associated,
+                              fields["ciphertext"], fields["tag"]).decode("ascii")
+
+    try:
+        inner = base64.b64decode(u2(inner_text), validate=True)
+    except Exception:
+        raise Refused("inner seal: not standard Base64 after un-garbling")
+    k_inner, iv, ciphertext = inner_key_iv(inner, encryption_key)
+    payload = pkcs7_unpad(aes_cbc_decrypt(k_inner, iv, ciphertext))
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused("payload: not UTF-8 after un-garbling")
+    return u1(text), key_id, created_at, expires_at, fields
+
+
+def negative_sym_checks(data):
+    """Every one of these must be refused, or the SYM checks prove nothing."""
+    encryption_key, signing_key = data["encryptionKey"], data["signingKey"]
+    envelope = data["envelopes"][0]["envelope"]
+    parts = envelope.split(".")
+    checks = []
+
+    def refused(label, candidate):
+        try:
+            open_sym_envelope(candidate, encryption_key, signing_key)
+        except Refused:
+            checks.append(label)
+            return
+        raise Refused("negative check %s was accepted" % label)
+
+    open_sym_envelope(envelope, encryption_key, signing_key)  # the control
+
+    refused("changed-created-at", ".".join([parts[0], parts[1],
+                                            str(int(parts[2]) + 1),
+                                            parts[3], parts[4]]))
+    refused("changed-key-id", ".".join([parts[0], "other", parts[2], parts[3],
+                                        parts[4]]))
+    refused("padded-body", ".".join(parts[:4] + [parts[4] + "="]))
+
+    raw = bytearray(b64url_decode(u3(parts[4])))
+    raw[0] = SUITE_HYB
+    refused("suite-changed-to-0x02", ".".join(parts[:4] + [g3(b64url_encode(raw))]))
+    raw[0] = SUITE_SYM
+    raw[1] = 3  # an unknown KDF id
+    refused("unknown-kdf-id", ".".join(parts[:4] + [g3(b64url_encode(raw))]))
+    raw[1] = KDF_PBKDF2
+    raw[-1] ^= 0x01  # the GCM tag
+    refused("flipped-tag-byte", ".".join(parts[:4] + [g3(b64url_encode(raw))]))
+    raw[-1] ^= 0x01
+
+    argon2id = next((e for e in data["envelopes"] if e["kdf"] == "argon2id"), None)
+    if argon2id:
+        apart = argon2id["envelope"].split(".")
+        araw = bytearray(b64url_decode(u3(apart[4])))
+        # Bytes 2 to 5 are the memory cost; its top bit pushes the recorded
+        # cost past the ceiling and must be refused before OpenSSL is asked to
+        # allocate it.
+        araw[2] ^= 0x01
+        refused("argon2id-memory-above-ceiling",
+                ".".join(apart[:4] + [g3(b64url_encode(araw))]))
+        araw[2] ^= 0x01
+        # Bytes 6 to 9 are the pass count, bounded the same way.
+        araw[6] ^= 0x01
+        refused("argon2id-iterations-above-ceiling",
+                ".".join(apart[:4] + [g3(b64url_encode(araw))]))
+    return checks
+
+
+# --------------------------------------------------------------------------
 # Negative checks: a refusal is worth as much as an opening
 # --------------------------------------------------------------------------
 
@@ -609,32 +817,7 @@ def self_check(path):
 USAGE = "usage: bwk5_open.py [--quiet] [vectors.json]"
 
 
-def main(argv):
-    args, quiet = [], False
-    for arg in argv[1:]:
-        if arg == "--quiet":
-            quiet = True
-        elif arg in ("-h", "--help"):
-            print(USAGE)
-            print(__doc__)
-            return 0
-        elif arg.startswith("-"):
-            print(USAGE)
-            return 2
-        else:
-            args.append(arg)
-    vectors = args[0] if args else os.path.join(VECTORS, "bwk5-hyb-vectors.json")
-
-    try:
-        checks = self_check(os.path.join(VECTORS, "bwk5-primitives.json"))
-    except (OSError, KeyError, Refused) as exc:
-        print("FAIL  self-check: %s" % exc)
-        return 2
-    if not quiet:
-        print("self-check ok: %s" % ", ".join(checks))
-
-    with open(vectors, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
+def open_hyb_vectors(data, quiet):
     key = data["key"]
     if bytes.fromhex(key["fingerprintHex"]) != \
             hashlib.sha256(bytes.fromhex(key["publicKeyHex"])).digest()[:FINGERPRINT_LEN]:
@@ -685,11 +868,104 @@ def main(argv):
                  plaintext[:48]))
 
     if failures:
-        print("%d of %d envelopes did not open" % (failures, len(data["envelopes"])))
+        print("%d of %d BWK5-HYB envelopes did not open"
+              % (failures, len(data["envelopes"])))
         return 1
-    print("all %d envelopes opened and matched the recorded plaintext"
+    print("all %d BWK5-HYB envelopes opened and matched the recorded plaintext"
           % len(data["envelopes"]))
     return 0
+
+
+def open_sym_vectors(data, quiet):
+    try:
+        refused = negative_sym_checks(data)
+    except Refused as exc:
+        print("FAIL  negative check: %s" % exc)
+        return 1
+    if not quiet:
+        print("SYM refusals ok: %s" % ", ".join(refused))
+    failures = 0
+    for envelope in data["envelopes"]:
+        name = envelope["name"]
+        try:
+            plaintext, key_id, created_at, expires_at, fields = open_sym_envelope(
+                envelope["envelope"], data["encryptionKey"], data["signingKey"])
+        except Refused as exc:
+            print("FAIL  %-12s %s" % (name, exc))
+            failures += 1
+            continue
+        except Exception as exc:  # a crash is a failure, not a pass
+            print("FAIL  %-12s %s: %s" % (name, type(exc).__name__, exc))
+            failures += 1
+            continue
+        want_expiry = "-" if envelope.get("expiresAt") is None else str(envelope["expiresAt"])
+        if plaintext != envelope["plaintext"]:
+            print("FAIL  %-12s plaintext %r, recorded %r"
+                  % (name, plaintext, envelope["plaintext"]))
+            failures += 1
+            continue
+        if str(created_at) != str(envelope["createdAt"]) or expires_at != want_expiry:
+            print("FAIL  %-12s stamps %s/%s, recorded %s/%s"
+                  % (name, created_at, expires_at, envelope["createdAt"], want_expiry))
+            failures += 1
+            continue
+        print("ok    %-12s %2d chars  kdf=0x%02x  key=%s  plaintext=%r"
+              % (name, len(plaintext), fields["kdf_id"], key_id, plaintext[:48]))
+
+    if failures:
+        print("%d of %d BWK5-SYM envelopes did not open"
+              % (failures, len(data["envelopes"])))
+        return 1
+    print("all %d BWK5-SYM envelopes opened and matched the recorded plaintext"
+          % len(data["envelopes"]))
+    return 0
+
+
+def open_vectors(path, quiet):
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if data.get("suite") == "BWK5-SYM":
+        return open_sym_vectors(data, quiet)
+    return open_hyb_vectors(data, quiet)
+
+
+def main(argv):
+    args, quiet = [], False
+    for arg in argv[1:]:
+        if arg == "--quiet":
+            quiet = True
+        elif arg in ("-h", "--help"):
+            print(USAGE)
+            print(__doc__)
+            return 0
+        elif arg.startswith("-"):
+            print(USAGE)
+            return 2
+        else:
+            args.append(arg)
+    files = args if args else [
+        os.path.join(VECTORS, "bwk5-hyb-vectors.json"),
+        os.path.join(VECTORS, "bwk5-sym-vectors.json"),
+    ]
+
+    try:
+        checks = self_check(os.path.join(VECTORS, "bwk5-primitives.json"))
+    except (OSError, KeyError, Refused) as exc:
+        print("FAIL  self-check: %s" % exc)
+        return 2
+    if not quiet:
+        print("self-check ok: %s" % ", ".join(checks))
+
+    failures = 0
+    for path in files:
+        if len(files) > 1:
+            print("== %s ==" % os.path.basename(path))
+        try:
+            failures += open_vectors(path, quiet)
+        except (OSError, KeyError, json.JSONDecodeError) as exc:
+            print("FAIL  %s: %s" % (path, exc))
+            failures += 1
+    return 0 if failures == 0 else 1
 
 
 if __name__ == "__main__":

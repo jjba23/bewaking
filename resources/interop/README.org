@@ -1,4 +1,4 @@
-#+title: BWK5-HYB interoperability check
+#+title: BWK5 interoperability check
 #+author: Josep Bigorra
 #+email: jjbigorra@gmail.com
 #+options: toc:nil
@@ -11,11 +11,12 @@
 :CUSTOM_ID: what-this-is
 :END:
 
-=bwk5_open.py= is a second implementation of the BWK5-HYB open path, written
-from [[file:../../docs/bwk5.org][the design]] and not from =(bewaking bwk5)=.  It shares no
-code with the library: it parses the envelope, removes the three garbles,
-derives the keys, checks the commitment, and decrypts, using only the platform
-for the primitives.
+=bwk5_open.py= is a second implementation of the BWK5 open path, written from
+[[file:../../docs/wire.org][the specification]] and not from =(bewaking bwk5)= or
+=(bewaking bewaking)=.  It shares no code with the library: it parses the
+envelope, removes the three garbles, derives the keys, checks the commitment,
+and decrypts, using only the platform for the primitives.  It reads both
+suites: =0x02=, BWK5-HYB, and =0x01=, BWK5-SYM.
 
 It exists to answer one question the library cannot answer about itself: does
 the design document, read by someone who has not seen the code, produce a
@@ -32,10 +33,10 @@ python3 resources/interop/bwk5_open.py
 #+end_src
 
 It needs no arguments and no installation, and it works from any directory
-because it finds the vectors beside itself.  The exit status is 0 only when
-every envelope opens to its recorded plaintext; =--quiet= drops the two
-self-check lines and keeps one line per vector.  An optional argument names a
-different envelope vector file.
+because it finds the vectors beside itself.  With no argument it opens the
+hybrid file and then the symmetric one; an argument names a single vector file.
+The exit status is 0 only when every envelope opens to its recorded plaintext;
+=--quiet= drops the self-check and refusal lines and keeps one line per vector.
 
 Nothing outside a stock toolchain is required:
 
@@ -44,8 +45,9 @@ Nothing outside a stock toolchain is required:
 | Python               | 3.14.10 (main, Nov 28 2026) [GCC 14.2.1 20250405] on linux-x86_64 |
 | OpenSSL              | 3.5.10 1 Dec 2026 (Library: OpenSSL 3.5.10 1 Dec 2026)        |
 | ML-KEM-768           | =openssl pkeyutl -decap=                                     |
+| Argon2id             | =openssl kdf=, the =ARGON2ID= provider added in OpenSSL 3.2  |
 | AES-256-GCM, AES-256-CBC | =libcrypto= through =ctypes= (EVP)                       |
-| SHA-256, HMAC, HKDF, X25519 | =hashlib=, =hmac=, and 40 lines of Python, self-tested |
+| PBKDF2, SHA-256, HMAC, HKDF, X25519 | =hashlib=, =hmac=, and 40 lines of Python, self-tested |
 
 OpenSSL 3.5 is the first line with ML-KEM, so it is a hard floor.  Python's
 =hashlib= and =hmac= cover the hashing; =cryptography= is deliberately not a
@@ -75,11 +77,18 @@ reproduces the NIST ACVP tcId 59 answer byte for byte.
 
 #+begin_src text
 self-check ok: x25519, hkdf-case1-prk, hkdf-case1-okm, hkdf-case3-prk, hkdf-case3-okm, ml-kem-768-decap, aes-256-gcm-empty, aes-256-gcm-block, aes-256-gcm-refuses-a-bad-tag, aes-256-cbc, g1-g2-g3-inverses-0..256
+== bwk5-hyb-vectors.json ==
 refusals ok: changed-created-at, changed-key-id, padded-body, suite-downgraded-to-0x01, flipped-tag-byte, flipped-fingerprint-byte, base64url-refuses-AB-A-padded-plus-slash
 ok    empty         0 chars  key=pq-e9fdaa00941c9440  commitment=a271e5a1901ea5bc34d7e68d5fc1da45  plaintext=''
 ok    sentence     43 chars  key=pq-e9fdaa00941c9440  commitment=76e750f26bc853356e8a1ef0eb11d615  plaintext='the quick brown fox jumps over the lazy dog'
 ok    utf8         17 chars  key=pq-e9fdaa00941c9440  commitment=dae6083c2d5fb28dc330cd9de81e35d7  plaintext='zażółć gęślą jaźń'
-all 3 envelopes opened and matched the recorded plaintext
+all 3 BWK5-HYB envelopes opened and matched the recorded plaintext
+== bwk5-sym-vectors.json ==
+SYM refusals ok: changed-created-at, changed-key-id, padded-body, suite-changed-to-0x02, unknown-kdf-id, flipped-tag-byte, argon2id-memory-above-ceiling, argon2id-iterations-above-ceiling
+ok    pbkdf2-empty  0 chars  kdf=0x01  key=2026a  plaintext=''
+ok    pbkdf2-sentence 43 chars  kdf=0x01  key=2026a  plaintext='the quick brown fox jumps over the lazy dog'
+ok    argon2id     15 chars  kdf=0x02  key=2026a  plaintext='argon2id vector'
+all 3 BWK5-SYM envelopes opened and matched the recorded plaintext
 #+end_src
 
 * What it proves
@@ -109,6 +118,14 @@ all 3 envelopes opened and matched the recorded plaintext
   three stages in the order the document gives.
 - The non-ASCII vector opens, which pins the *unit* of the inner garble: it
   counts characters, not bytes, or that vector would come out mangled.
+- The symmetric suite is equally reproducible.  The three BWK5-SYM vectors open
+  from the two shared keys under both PBKDF2 and Argon2id, and a tampered KDF
+  identifier, a tampered Argon2id memory cost and a tampered pass count are all
+  refused.  The Argon2id key comes from OpenSSL's =ARGON2ID= KDF, a different
+  implementation from the libgcrypt one the sealer used, so this is a second
+  derivation as well as a second parser.  The SYM file also pins the seal path,
+  because its three draws are recorded and the Guile suite reproduces every
+  byte.
 
 Everything above is checked on every run, not once: the self-check line and
 the refusal line are recomputed each time the script runs.
@@ -121,17 +138,18 @@ the refusal line are recomputed each time the script runs.
 - *Not an independent review.*  One person writing one reader is not the
   external review the design still asks for.  The same reading mistake made
   twice looks like agreement.
-- *Not the seal path.*  ML-KEM encapsulation and X25519 draw fresh randomness,
-  so nothing here re-seals an envelope.  A sealer that produced bodies this
-  reader cannot parse would not be caught; only the bytes the sealer actually
-  wrote are tested.
+- *Not the hybrid seal path.*  ML-KEM encapsulation and X25519 draw fresh
+  randomness, so nothing here re-seals a hybrid envelope.  A sealer that
+  produced bodies this reader cannot parse would not be caught; only the bytes
+  the sealer actually wrote are tested.  The symmetric seal path *is* pinned by
+  the Guile suite against the same vectors, because its draws are recorded.
 - *Not the vectors' independence.*  The envelopes were sealed by the
   implementation they test.  Agreeing with them shows the document and the
   code agree, not that either is what a third party would build.
-- *Not the BWK5-SYM suite, the key ring, expiry policy, or the refusal
-  indistinguishability the design asks for.*  This file opens one suite and
-  reports a reason for every refusal, which is the opposite of the uniform
-  answer a service must give.
+- *Not the key ring, expiry policy, or the refusal indistinguishability the
+  design asks for.*  This file opens the envelopes and reports a reason for
+  every refusal, which is the opposite of the uniform answer a service must
+  give.
 - *Not a side channel.*  X25519 and the comparisons here are straightforward
   Python; =hmac.compare_digest= is used for the two secret comparisons, and
   nothing else is constant time.
@@ -168,9 +186,11 @@ Each is either pinned by the vectors or flagged, never silently chosen.
 payload = g1(Base64(write(datum)))
 #+end_src
 
-and the pinned envelopes do not contain that.  They carry =g1= applied
-directly to the characters of the plaintext, with no Base64 in between.  It
-shows up plainly on the =sentence= vector: after the CBC comes off and the
+and the pinned *hybrid* envelopes do not contain that.  They carry =g1= applied
+directly to the characters of the plaintext, with no Base64 in between.  (The
+symmetric suite follows the sentence: its design already puts =g1= on the
+payload, and the =bwk5-sym-vectors.json= file agrees.)  The mismatch shows up
+plainly on the hybrid =sentence= vector: after the CBC comes off and the
 padding is removed, the bytes are
 
 #+begin_src text

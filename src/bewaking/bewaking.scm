@@ -63,6 +63,10 @@
                            unsafe-decrypt-object
                            seal-envelope
                            open-envelope
+                           bwk5-sym-seal
+                           bwk5-sym-open
+                           open-legacy-envelope
+                           reseal-envelope
                            sealed-envelope?
                            envelope-metadata
                            envelope-expired?
@@ -70,7 +74,9 @@
                            sealed-file-text
                            sealed-file-envelope
                            seal-format-version
+                           legacy-seal-format-version
                            readable-seal-format-versions
+                           readable-legacy-seal-format-versions
                            default-key-id
                            is-token-expired?
                            token-remaining-seconds
@@ -172,30 +178,6 @@ on every field, and returning either #t or #f representing validity status."
      (decrypt-payload \"U2FsdGVkX1+...\" \"mysecretkey\")"
   (kdf-decrypt payload k))
 
-(define* (seal-authenticated-body plaintext encryption-key signing-key
-                                  #:key (kdf default-kdf) salt outer-salt nonce
-                                  associated-data)
-  "Seal @var{plaintext} into the body of a BWK3 envelope, as Base16.
-
-   The plaintext is first encrypted under the encryption key with AES-256-CBC,
-   in the OpenSSL-compatible payload layout, and garbled. That inner payload is
-   then sealed with AES-256-GCM under a key derived from the signing key with
-   @var{kdf}, and the tag covers @var{associated-data} — the envelope header —
-   as well as the ciphertext, so the header cannot be altered without the body
-   failing to open.
-
-   #:key salt:       the inner layer's salt; defaults to fresh random bytes.
-   #:key outer-salt: the GCM layer's salt; defaults to fresh random bytes.
-   #:key nonce:      the GCM nonce; defaults to fresh random bytes, and must
-                     never repeat under one key. Supplying these three is what
-                     makes a whole envelope reproducible; see `seal-envelope'."
-  (let* ((inner (string-trim-right (encrypt-payload plaintext encryption-key
-                                                    #:kdf kdf #:salt salt)))
-         (garbled (string-garble inner)))
-    (gcm-encrypt (string->utf8 garbled) signing-key #:kdf kdf
-                 #:salt outer-salt #:nonce nonce
-                 #:associated-data associated-data)))
-
 (define* (open-authenticated-body body encryption-key signing-key
                                   #:key associated-data
                                   (max-memory-kib default-open-max-memory-kib)
@@ -223,14 +205,15 @@ on every field, and returning either #t or #f representing validity status."
 ;; Sealed tokens and objects use a self-describing envelope whose header carries
 ;; rotation metadata:
 ;;
-;;     BWK3.<key-id>.<created-at>.<expires-at>.<body>
+;;     BWK5.<key-id>.<created-at>.<expires-at>.<body>
 ;;
 ;; where
 ;;   - <key-id>     identifies which key sealed the data (key rotation),
 ;;   - <created-at> is the Unix timestamp (seconds) at sealing time,
 ;;   - <expires-at> is the Unix timestamp after which the data must not be
 ;;                  opened, or "-" when it never expires,
-;;   - <body>       is an authenticated sealed payload, Base16-encoded.
+;;   - <body>       is a suite-tagged, authenticated sealed payload, garbled
+;;                  and written as unpadded Base64url.
 ;;
 ;; The integrity of the envelope comes from the cipher itself: the body is
 ;; sealed with AES-256-GCM under a key derived from the signing key, and the
@@ -241,14 +224,18 @@ on every field, and returning either #t or #f representing validity status."
 ;; returned. The metadata can still be listed without any key, for auditing
 ;; (`envelope-metadata`, `envelope-expired?`).
 ;;
-;; BWK3 is the only version this module produces *and* the only one it reads.
-;; There is no reader for the earlier MAC-authenticated formats, no MAC key to
-;; provision, and no bare pre-versioning Base16 token: anything that is not a
-;; well-formed BWK3 envelope is refused rather than guessed at. Data sealed by
-;; an earlier release has to be re-sealed with `seal-envelope` or a fresh
-;; `generate-token`.
+;; Version 2.0 writes BWK5 and reads BWK5. There is exactly one reader per
+;; format: `open-envelope' reads BWK5 and refuses BWK3, and `open-legacy-envelope'
+;; reads BWK3 and refuses everything else. There is no auto-detection and no
+;; "try BWK5, then BWK3" path, and there is no reader for the earlier
+;; MAC-authenticated formats or a bare pre-versioning Base16 token. Data sealed
+;; by a 1.x release is read through `open-legacy-envelope' and can be re-sealed
+;; with `reseal-envelope' or a fresh `generate-token'.
 
 (define seal-format-version
+  "BWK5")
+
+(define legacy-seal-format-version
   "BWK3")
 
 ;; The versions `open-envelope' accepts. Only the current one: the list exists
@@ -256,6 +243,11 @@ on every field, and returning either #t or #f representing validity status."
 ;; assuming, and so a future version can extend it deliberately.
 (define readable-seal-format-versions
   (list seal-format-version))
+
+;; The versions `open-legacy-envelope' accepts, kept separate so that one
+;; entry point never reads two formats.
+(define readable-legacy-seal-format-versions
+  (list legacy-seal-format-version))
 
 (define no-expiry-marker
   "-")
@@ -272,83 +264,99 @@ on every field, and returning either #t or #f representing validity status."
        (not (string-any char-set:whitespace key-id))))
 
 (define (sealed-envelope? sealed)
-  "Return #t when @var{sealed} is a bewaking envelope of any readable format
-   version: a BWK3 one, which this module writes and reads, or a BWK5 one, which
-   the recipient-key mode of the token and object API reads."
+  "Return #t when @var{sealed} is a bewaking envelope of any format version this
+   build can read: a BWK5 one, which `open-envelope' reads, or a BWK3 one, which
+   only `open-legacy-envelope' reads.
+
+   This is a recognition check, not a decision to open: which reader accepts
+   which version is fixed by the entry point, never by what this returns."
   (and (string? sealed)
        (or (bwk5-envelope? sealed)
            (any (lambda (version)
                   (string-prefix? (string-append version ".") sealed))
-                readable-seal-format-versions))
+                (append readable-seal-format-versions
+                        readable-legacy-seal-format-versions)))
        #t))
 
-(define (parse-expires-at raw)
-  "Return the expiry timestamp recorded in the envelope field @var{raw}, or #f
+(define (parse-legacy-expires-at raw)
+  "Return the expiry timestamp recorded in a BWK3 envelope field @var{raw}, or #f
    for the no-expiry marker. Raises an error when the field is neither."
   (if (string=? raw no-expiry-marker)
       #f
       (let ((expires (string->number raw)))
         (unless (integer? expires)
-          (error (format #f "bewaking: malformed ~a envelope (expires-at)"
-                         seal-format-version)))
+          (error
+           (format #f "bewaking: malformed ~a envelope (expires-at)"
+                   legacy-seal-format-version)))
         expires)))
 
-(define (parse-envelope sealed)
+(define (parse-legacy-envelope sealed)
   "Parse a BWK3 envelope into an alist with @code{version}, @code{key-id},
    @code{created-at}, @code{expires-at} and @code{body}.
 
    Raises an error when the value is not a BWK3 envelope, or when its structure
-   is malformed. No other format version is understood. The key id is validated
-   here too: a label with whitespace or an empty one is not a header bewaking
-   could have written, so it is refused rather than reported."
+   is malformed. This is the only parser for the legacy format, and it refuses
+   every other version; `open-envelope' has its own BWK5 reader."
   (unless (and (string? sealed)
-               (string-prefix? (string-append seal-format-version ".") sealed))
+               (string-prefix? (string-append legacy-seal-format-version ".")
+                               sealed))
     (error
      (format #f "bewaking: not a bewaking envelope (expected ~a)."
-             seal-format-version)))
+             legacy-seal-format-version)))
   (let ((parts (string-split sealed #\.)))
     (unless (= (length parts) 5)
-      (error (format #f "bewaking: malformed ~a envelope" seal-format-version)))
+      (error (format #f "bewaking: malformed ~a envelope"
+                     legacy-seal-format-version)))
     (unless (valid-key-id? (list-ref parts 1))
       (error
        (format #f "bewaking: malformed ~a envelope (key-id)"
-               seal-format-version)))
+               legacy-seal-format-version)))
     (let ((created-at (string->number (list-ref parts 2))))
       (unless (integer? created-at)
         (error
          (format #f "bewaking: malformed ~a envelope (created-at)"
-                 seal-format-version)))
-      (list (cons 'version seal-format-version)
+                 legacy-seal-format-version)))
+      (list (cons 'version legacy-seal-format-version)
             (cons 'key-id (list-ref parts 1))
             (cons 'created-at created-at)
-            (cons 'expires-at (parse-expires-at (list-ref parts 3)))
+            (cons 'expires-at (parse-legacy-expires-at (list-ref parts 3)))
             (cons 'body (list-ref parts 4))))))
 
-(define (envelope-header info)
-  "Build the part of an envelope that precedes its body, from a parsed envelope
-   alist as returned by `parse-envelope`.
+(define (legacy-envelope-header info)
+  "Build the part of a BWK3 envelope that precedes its body, from a parsed
+   envelope alist as returned by `parse-legacy-envelope`.
 
-   This exact string is the associated data covered by the cipher tag, so
+   This exact string is the associated data covered by the BWK3 cipher tag, so
    rebuilding it from parsed values and feeding it back to the cipher is what
    binds the metadata to the payload."
   (let ((key-id (assoc-ref info 'key-id))
         (created-at (assoc-ref info 'created-at))
         (expires-at (assoc-ref info 'expires-at)))
-    (format #f "~a.~a.~a.~a" seal-format-version key-id created-at
+    (format #f "~a.~a.~a.~a" legacy-seal-format-version key-id created-at
             (or expires-at no-expiry-marker))))
+
+(define (bwk5-text-header sealed)
+  "Return the text header of a well-formed BWK5 envelope: its first four
+   dot-separated fields, as they appear in the envelope.
+
+   The bytes are needed as associated data, so this returns what the envelope
+   carries rather than a re-rendering: `bwk5-envelope?' has already refused a
+   non-canonical spelling."
+  (string-join (take (string-split sealed #\.) 4) "."))
 
 (define* (envelope-metadata #:key sealed)
   "Return an alist of envelope metadata without needing any key:
    @code{version}, @code{key-id}, @code{created-at} and @code{expires-at}.
 
    @code{expires-at} is #f when the data never expires. Returns #f when
-   @var{sealed} is not a well-formed envelope.
+   @var{sealed} is not a well-formed envelope of a version this build recognises.
 
    Reading this needs no key, which is what makes it useful for auditing; the
    metadata is authenticated by the envelope's cipher tag, so `open-envelope`
    will not act on it before that protection has been accepted. Treat this
    function's result as a *claim* to log, never as a decision: only
-   `open-envelope` can say whether the envelope is genuine."
+   `open-envelope` or `open-legacy-envelope` can say whether the envelope is
+   genuine."
   (unless sealed
     (error "envelope-metadata: The 'sealed' was not found."))
   (if (sealed-envelope? sealed)
@@ -360,7 +368,7 @@ on every field, and returning either #t or #f representing validity status."
        (lambda ()
          (if (bwk5-envelope? sealed)
              (bwk5-metadata #:sealed sealed)
-             (let ((info (parse-envelope sealed)))
+             (let ((info (parse-legacy-envelope sealed)))
                (list (cons 'version (assoc-ref info 'version))
                      (cons 'key-id (assoc-ref info 'key-id))
                      (cons 'created-at (assoc-ref info 'created-at))
@@ -403,6 +411,155 @@ on every field, and returning either #t or #f representing validity status."
                "open-envelope: the sealed data was created at ~a, older than the allowed maximum age of ~a seconds."
                created-at max-age-seconds)))))
 
+;; ====== BWK5-SYM: suite 0x01 ======
+;;
+;; Suite 0x01 is the existing symmetric pipeline with a suite byte in front and
+;; the associated data widened to cover the whole body prefix:
+;;
+;;     suite(1)=0x01 kdf-id(1) [m(4) t(4) p(4)] salt(16) nonce(12)
+;;     ciphertext(n) tag(16)
+;;
+;; The envelope carries =g3(Base64url(raw body))=. The inner seal is the same
+;; OpenSSL-compatible payload BWK3 used; g1 moves to the payload, g2 to the
+;; inner Base64 and g3 to the final body. The tag covers the KDF identifier and
+;; its parameters, which BWK3 left outside it, so a flipped Argon2id cost is
+;; refused before it is spent.
+
+(define bwk5-sym-suite-id
+  1)
+
+(define* (bwk5-sym-seal #:key plaintext encryption-key signing-key
+                        (key-id default-key-id)
+                        (created-at (current-time)) expires-at ttl-seconds
+                        (kdf default-kdf) (random-source random-bytes))
+  "Seal @var{plaintext} into a BWK5-SYM envelope.
+
+   The envelope is @code{BWK5.<key-id>.<created-at>.<expires-at>.<body>}, with
+   the body the suite 0x01 payload of docs/wire.org: the KDF identifier, an
+   optional Argon2id parameter block, a salt, a nonce, the AES-256-GCM
+   ciphertext and its tag, garbled with =g3= and written as unpadded Base64url.
+
+   The two keys keep their BWK3 jobs: @var{encryption-key} derives the inner
+   AES-256-CBC key and @var{signing-key} the outer AES-256-GCM key. The inner
+   seal is the OpenSSL-compatible payload, so a raw OpenSSL decrypt returns
+   =g1(Base64(payload))=, which the caller must ungarble and decode.
+
+   #:key key-id: the label recorded in the header (default \"default\").
+   #:key created-at: the Unix timestamp to record (default: now).
+   #:key expires-at: the timestamp after which opening is refused.
+   #:key ttl-seconds: convenience; @var{created-at} plus this many seconds.
+   #:key kdf: the derivation for both layers, as accepted by `kdf-spec'.
+   #:key random-source: supplies the inner salt, the GCM salt and the nonce, in
+                that order. Override it only to reproduce an envelope exactly:
+                a constant source reuses nonces, which is unsafe for real data."
+  (unless (string? plaintext)
+    (error "bwk5-sym-seal: The 'plaintext' must be a string."))
+  (unless encryption-key
+    (error "bwk5-sym-seal: The 'encryption-key' was not found."))
+  (unless signing-key
+    (error "bwk5-sym-seal: The 'signing-key' was not found."))
+  (unless (valid-key-id? key-id)
+    (error
+     "bwk5-sym-seal: The 'key-id' must be a non-empty label without dots or whitespace."))
+  (when (and expires-at ttl-seconds)
+    (error
+     "bwk5-sym-seal: give either 'expires-at' or 'ttl-seconds', not both."))
+  (unless (integer? created-at)
+    (error "bwk5-sym-seal: The 'created-at' must be an integer timestamp."))
+  (when (and expires-at (not (integer? expires-at)))
+    (error "bwk5-sym-seal: The 'expires-at' must be an integer timestamp."))
+  (when (and ttl-seconds (not (integer? ttl-seconds)))
+    (error
+     "bwk5-sym-seal: The 'ttl-seconds' must be an integer number of seconds."))
+  (let* ((effective-expires (cond (expires-at expires-at)
+                                  (ttl-seconds (+ created-at ttl-seconds))
+                                  (else #f)))
+         ;; The header is built first because its bytes open the associated
+         ;; data the tag covers.
+         (header (format #f "~a.~a.~a.~a" seal-format-version key-id created-at
+                         (or effective-expires no-expiry-marker)))
+         (inner-salt (random-source (kdf-salt-length kdf)))
+         (outer-salt (random-source gcm-salt-length))
+         (nonce (random-source gcm-nonce-length))
+         (inner (encrypt-payload (string-garble plaintext) encryption-key
+                                 #:kdf kdf #:salt inner-salt))
+         (inner-text (string->utf8 (string-garble-2 inner)))
+         ;; The suite byte is part of the authenticated prefix, so the body
+         ;; cannot be relabelled as the other suite.
+         (associated-data (bytes-concatenate
+                           (string->utf8 header)
+                           (make-bytevector 1 bwk5-sym-suite-id)))
+         (raw-body (bytes-concatenate
+                    (make-bytevector 1 bwk5-sym-suite-id)
+                    (gcm-seal-raw inner-text signing-key
+                                  #:kdf kdf #:salt outer-salt #:nonce nonce
+                                  #:associated-data associated-data
+                                  #:authenticate-prefix? #t))))
+    (format #f "~a.~a" header
+            (string-garble-3 (bytes->base64url raw-body)))))
+
+(define* (bwk5-sym-open #:key sealed encryption-key signing-key
+                        (enforce-expiry? #t) (now (current-time))
+                        max-age-seconds
+                        (max-kdf-memory-kib default-open-max-memory-kib)
+                        (max-kdf-iterations default-open-max-iterations))
+  "Open the BWK5-SYM envelope @var{sealed} and return its plaintext string.
+
+   Every cryptographic failure -- a wrong key, an altered header, an altered
+   KDF identifier or parameter, an altered salt, nonce, ciphertext or tag --
+   raises the one refusal shared by the symmetric envelope, and no plaintext
+   exists before the outer tag has verified. Expiry is the one distinguishable
+   answer, because it is only reached after the tag has verified.
+
+   The recorded Argon2id cost is bounded by @var{max-kdf-memory-kib} and
+   @var{max-kdf-iterations} before it is spent; see `gcm-open-raw'."
+  (unless (string? sealed)
+    (error "bwk5-sym-open: The 'sealed' must be a string."))
+  (unless encryption-key
+    (error "bwk5-sym-open: The 'encryption-key' was not found."))
+  (unless signing-key
+    (error "bwk5-sym-open: The 'signing-key' was not found."))
+  (unless (bwk5-envelope? sealed)
+    (error
+     (format #f "bwk5-sym-open: not a ~a envelope." seal-format-version)))
+  (let* ((info (bwk5-metadata #:sealed sealed))
+         (header (bwk5-text-header sealed))
+         (raw-body (base64url->bytes
+                    (string-ungarble-3
+                     (list-ref (string-split sealed #\.) 4)))))
+    (unless (>= (bytevector-length raw-body)
+                (+ 1 1 gcm-salt-length gcm-nonce-length gcm-tag-length))
+      (error
+       (format #f "bewaking: malformed ~a envelope (body too short)"
+               seal-format-version)))
+    (let ((suite (bytevector-u8-ref raw-body 0)))
+      (unless (= suite bwk5-sym-suite-id)
+        (error
+         (format #f "bewaking: ~a suite ~a is not BWK5-SYM."
+                 seal-format-version suite))))
+    (let ((plaintext
+           (call-with-error-handler
+            (lambda ()
+              (let* ((associated-data
+                      (bytes-concatenate
+                       (string->utf8 header)
+                       (make-bytevector 1 bwk5-sym-suite-id)))
+                     (inner-text
+                      (utf8->string
+                       (gcm-open-raw raw-body signing-key
+                                     #:offset 1
+                                     #:associated-data associated-data
+                                     #:authenticate-prefix? #t
+                                     #:max-memory-kib max-kdf-memory-kib
+                                     #:max-iterations
+                                     max-kdf-iterations))))
+                (string-ungarble
+                 (decrypt-payload (string-ungarble-2 inner-text)
+                                  encryption-key))))
+            (lambda (key args) (refuse-unreadable-envelope)))))
+      (check-envelope-freshness info enforce-expiry? now max-age-seconds)
+      plaintext)))
+
 (define* (key-material #:key keyring key-id encryption-key signing-key
                        (now (current-time)))
   "Resolve the encryption and signing keys to use.
@@ -431,46 +588,82 @@ on every field, and returning either #t or #f representing validity status."
                   (assoc-ref entry-alist 'signing-key))))
       (values encryption-key signing-key)))
 
-(define* (seal-envelope #:key plaintext encryption-key signing-key
+(define* (recipient-key-material #:key keyring key-id recipient-public-key
+                                recipient-secret-key now)
+  "Return the recipient key pair to attempt a BWK5-HYB envelope with: the
+   keyring's pair when @var{key-id} resolves to a usable recipient entry, the
+   explicit pair when no keyring is given, and a freshly drawn placeholder
+   otherwise.
+
+   A keyring entry is one shape: an entry carrying @code{public-key} and
+   @code{secret-key} is a recipient entry, and an entry carrying
+   @code{encryption-key} and @code{signing-key} is not. A wrong-shape, missing,
+   retired or not-yet-active entry gets the placeholder, so it fails at the one
+   refusal exactly as a wrong key does."
+  (if keyring
+      (let ((entry (assoc key-id keyring)))
+        (if entry
+            (let* ((entry-alist (cdr entry))
+                   (public (assoc-ref entry-alist 'public-key))
+                   (secret (assoc-ref entry-alist 'secret-key))
+                   (not-before (assoc-ref entry-alist 'not-before))
+                   (not-after (assoc-ref entry-alist 'not-after))
+                   (usable?
+                    (and (bytevector? public)
+                         (bytevector? secret)
+                         (= (bytevector-length public)
+                            bwk5-hybrid-public-key-length)
+                         (= (bytevector-length secret)
+                            bwk5-hybrid-secret-key-length)
+                         (or (not not-before) (<= not-before now))
+                         (or (not not-after) (<= now not-after)))))
+              (if usable?
+                  (values public secret)
+                  (values (random-bytes bwk5-hybrid-public-key-length)
+                          (random-bytes bwk5-hybrid-secret-key-length))))
+            (values (random-bytes bwk5-hybrid-public-key-length)
+                    (random-bytes bwk5-hybrid-secret-key-length))))
+      (values recipient-public-key recipient-secret-key)))
+
+(define* (seal-envelope #:key plaintext encryption-key signing-key keyring
+                        recipient-public-key
                         (key-id default-key-id)
                         (created-at (current-time)) expires-at ttl-seconds
                         (kdf default-kdf) (random-source random-bytes))
-  "Seal a plaintext string into a versioned, authenticated envelope.
+  "Seal a plaintext string into a BWK5 envelope.
+
+   Without @var{recipient-public-key} the output is a BWK5-SYM envelope, the
+   default for tokens and objects: the existing symmetric pipeline behind suite
+   byte =0x01=. With a recipient public key it is a BWK5-HYB envelope, sealed to
+   that key with X25519 + ML-KEM-768, and the symmetric keys and @var{kdf} must
+   not be supplied.
 
    The output is
-   @code{BWK3.<key-id>.<created-at>.<expires-at>.<body>}, where the body is a
-   sealed payload whose authenticity comes from AES-256-GCM keyed by the signing
-   key. An encryption key and a signing key are all that is required: there is
-   no MAC key, because the cipher tag is the integrity check.
+   @code{BWK5.<key-id>.<created-at>.<expires-at>.<body>}. The body is
+   authenticated by AES-256-GCM under a key derived from the signing key (SYM)
+   or from the hybrid secret (HYB), and the header bytes are associated data,
+   so editing the metadata breaks the tag.
 
+   #:key keyring:     resolves the symmetric keys by @var{key-id} when no
+                      explicit keys are given; a recipient entry is not a
+                      symmetric key and is refused.
    #:key created-at:  Unix timestamp to record (default: now).
    #:key expires-at:  Unix timestamp after which the data must not be opened.
    #:key ttl-seconds: convenience; sets expires-at to created-at + ttl-seconds.
                       Give at most one of expires-at / ttl-seconds.
-   #:key kdf:         how the AES keys are derived from the two keys, either a
-                      symbol such as @code{'pbkdf2} (the default) or
-                      @code{'argon2id}, or an alist of parameters as accepted
-                      by @code{kdf-spec} in @code{(bewaking crypto)}. The
-                      choice is recorded in the sealed body, so opening needs
-                      no matching option.
+   #:key kdf:         how the AES keys are derived from the two keys for
+                      BWK5-SYM, as accepted by @code{kdf-spec}.
    #:key random-source: a procedure taking a byte count and returning that many
                       bytes; defaults to `random-bytes', libgcrypt's CSPRNG.
-                      It supplies the inner salt, the GCM salt and the nonce.
-                      Override it only to reproduce an envelope exactly (in a
-                      test vector, or a compatibility check): a constant source
-                      reuses nonces, which is unsafe for real data.
+                      Override it only to reproduce an envelope exactly.
 
    #:example
      (seal-envelope #:plaintext some-plaintext #:encryption-key k1
                     #:signing-key k2 #:ttl-seconds (* 24 3600))
-     (seal-envelope #:plaintext some-plaintext #:encryption-key k1
-                    #:signing-key k2 #:kdf 'argon2id)"
+     (seal-envelope #:plaintext some-plaintext
+                    #:recipient-public-key public-key)"
   (unless (string? plaintext)
     (error "seal-envelope: The 'plaintext' must be a string."))
-  (unless encryption-key
-    (error "seal-envelope: The 'encryption-key' was not found."))
-  (unless signing-key
-    (error "seal-envelope: The 'signing-key' was not found."))
   (unless (valid-key-id? key-id)
     (error
      "seal-envelope: The 'key-id' must be a non-empty label without dots or whitespace."))
@@ -483,24 +676,32 @@ on every field, and returning either #t or #f representing validity status."
     (error "seal-envelope: The 'expires-at' must be an integer timestamp."))
   (when (and ttl-seconds (not (integer? ttl-seconds)))
     (error "seal-envelope: The 'ttl-seconds' must be an integer number of seconds."))
-  (let* ((effective-expires (cond (expires-at expires-at)
-                                  (ttl-seconds (+ created-at ttl-seconds))
-                                  (else #f)))
-         ;; The header is built first because the cipher authenticates it: it is
-         ;; the associated data of the body that follows it.
-         (header (format #f "~a.~a.~a.~a" seal-format-version key-id created-at
-                         (or effective-expires no-expiry-marker)))
-         (body (seal-authenticated-body plaintext encryption-key signing-key
-                                        #:kdf kdf
-                                        #:salt (random-source
-                                                (kdf-salt-length kdf))
-                                        #:outer-salt (random-source
-                                                      gcm-salt-length)
-                                        #:nonce (random-source
-                                                 gcm-nonce-length)
-                                        #:associated-data
-                                        (string->utf8 header))))
-    (format #f "~a.~a" header body)))
+  (if recipient-public-key
+      (begin
+        (refuse-mixed-seal-arguments "seal-envelope" recipient-public-key
+                                     encryption-key signing-key keyring kdf)
+        (bwk5-hyb-seal #:plaintext plaintext
+                       #:recipient-public-key recipient-public-key
+                       #:key-id (recipient-key-id key-id)
+                       #:created-at created-at
+                       #:ttl-seconds ttl-seconds #:expires-at expires-at
+                       #:random-source random-source))
+      (let-values (((effective-encryption-key effective-signing-key)
+                    (key-material #:keyring keyring #:key-id key-id
+                                  #:encryption-key encryption-key
+                                  #:signing-key signing-key)))
+        (unless effective-encryption-key
+          (error "seal-envelope: The 'encryption-key' was not found."))
+        (unless effective-signing-key
+          (error "seal-envelope: The 'signing-key' was not found."))
+        (bwk5-sym-seal #:plaintext plaintext
+                       #:encryption-key effective-encryption-key
+                       #:signing-key effective-signing-key
+                       #:key-id key-id
+                       #:created-at created-at
+                       #:ttl-seconds ttl-seconds #:expires-at expires-at
+                       #:kdf kdf
+                       #:random-source random-source))))
 
 ;; ====== The one refusal an unopenable envelope gets ======
 ;;
@@ -528,7 +729,7 @@ on every field, and returning either #t or #f representing validity status."
    opens nothing. And an attacker probing with key ids cannot use *how much work*
    the attempt cost, or which error came back, to learn which ids exist. The
    value is drawn fresh each time, so it can never coincide with a real key."
-  (base16-encode (random-bytes 32)))
+  (bytes->base16 (random-bytes 32)))
 
 (define* (usable-key-material #:key keyring key-id encryption-key signing-key
                               now)
@@ -558,11 +759,22 @@ on every field, and returning either #t or #f representing validity status."
                 (unresolved-key-placeholder)))))
 
 (define* (open-envelope #:key sealed encryption-key signing-key keyring
+                        recipient-public-key recipient-secret-key
                         (enforce-expiry? #t) (now (current-time))
                         max-age-seconds
                         (max-kdf-memory-kib default-open-max-memory-kib)
                         (max-kdf-iterations default-open-max-iterations))
-  "Open a sealed envelope and return its plaintext string.
+  "Open a BWK5 envelope and return its plaintext string.
+
+   This is the one reader for BWK5. It reads the suite byte from the body and
+   requires the keys that suite uses: suite =0x01= (BWK5-SYM) needs the two
+   symmetric keys or a symmetric keyring entry, and suite =0x02= (BWK5-HYB)
+   needs both halves of a recipient key pair or a recipient keyring entry. A
+   missing or wrong-shape key is refused; there is no fallback to the other
+   suite.
+
+   BWK3 is not read here. Use `open-legacy-envelope', which is the only entry
+   point for the old format and refuses everything else.
 
    The envelope is opened with AES-256-GCM, whose tag also covers the rotation
    metadata (key id, created-at, expires-at): no plaintext is returned unless
@@ -571,21 +783,22 @@ on every field, and returning either #t or #f representing validity status."
    then distrusted.
 
    A refusal is deliberately unspecific. An unknown key id, a retired key, a
-   key that is not active yet, a wrong key and altered data all raise the same
-   error, and the attempt is made with a placeholder key rather than abandoned
-   early, so the work done is comparable too. See `envelope-refusal-message'.
-   Expiry is the one distinguishable case, because it is only reached once the
-   tag has proved the envelope genuine, and an operator needs to know that live
-   data merely went stale.
+   key that is not active yet, a wrong key, a wrong-shape keyring entry and
+   altered data all raise the same error, and the attempt is made with a
+   placeholder key rather than abandoned early, so the work done is comparable
+   too. See `envelope-refusal-message'. Expiry is the one distinguishable case,
+   because it is only reached once the tag has proved the envelope genuine, and
+   an operator needs to know that live data merely went stale.
 
    #:key enforce-expiry?: when #t (the default) an envelope whose
                          @code{expires-at} is in the past is rejected.
    #:key now:             current Unix timestamp, for deterministic checks.
    #:key max-age-seconds: optional; reject envelopes created longer ago than this.
    #:key keyring:         optional alist of key id to key entry; the entry's
+                         shape must match the suite and its
                          @code{not-before} / @code{not-after} window is enforced.
-   #:key max-kdf-memory-kib: the largest Argon2id memory cost an envelope may
-                         record and still be opened (default
+   #:key max-kdf-memory-kib: the largest Argon2id memory cost a BWK5-SYM body
+                         may record and still be opened (default
                          `default-open-max-memory-kib', 256 MiB). The derivation
                          runs before the tag can be checked, so the cost is
                          bounded first: this is what an untrusted token is
@@ -593,23 +806,97 @@ on every field, and returning either #t or #f representing validity status."
    #:key max-kdf-iterations: the largest recorded Argon2id pass count (default
                          `default-open-max-iterations', 16).
 
-   Anything that is not a well-formed BWK3 envelope — an envelope of an earlier
-   format version, a pre-versioning bare Base16 token, or arbitrary text — is
-   refused."
+   Anything that is not a well-formed BWK5 envelope — a BWK3 envelope, an
+   envelope of an earlier format version, a pre-versioning bare Base16 token,
+   or arbitrary text — is refused."
   (unless sealed
     (error "open-envelope: The 'sealed' was not found."))
   (unless (sealed-envelope? sealed)
     (error
      (format #f "open-envelope: not a bewaking envelope (expected ~a)."
              (string-join readable-seal-format-versions ", "))))
-  (let* ((info (parse-envelope sealed))
+  (unless (bwk5-envelope? sealed)
+    (error
+     (format #f
+             "open-envelope: not a ~a envelope; read BWK3 data with open-legacy-envelope."
+             seal-format-version)))
+  (let* ((raw-body (base64url->bytes
+                    (string-ungarble-3
+                     (list-ref (string-split sealed #\.) 4))))
+         (suite (and (> (bytevector-length raw-body) 0)
+                     (bytevector-u8-ref raw-body 0))))
+    (case suite
+      ((1)
+       (when (or recipient-public-key recipient-secret-key)
+         (error
+          "open-envelope: this is a BWK5-SYM envelope; give the symmetric keys, not a recipient key."))
+       (unless (or encryption-key keyring)
+         (error
+          "open-envelope: The 'encryption-key' or a keyring was not found."))
+       (unless (or signing-key keyring)
+         (error
+          "open-envelope: The 'signing-key' or a keyring was not found."))
+       (let-values (((encryption signing)
+                     (usable-key-material
+                      #:keyring keyring
+                      #:key-id (assoc-ref (bwk5-metadata #:sealed sealed)
+                                          'key-id)
+                      #:encryption-key encryption-key
+                      #:signing-key signing-key #:now now)))
+         (bwk5-sym-open #:sealed sealed
+                        #:encryption-key encryption
+                        #:signing-key signing
+                        #:enforce-expiry? enforce-expiry? #:now now
+                        #:max-age-seconds max-age-seconds
+                        #:max-kdf-memory-kib max-kdf-memory-kib
+                        #:max-kdf-iterations max-kdf-iterations)))
+      ((2)
+       (when (or encryption-key signing-key)
+         (error
+          "open-envelope: this is a BWK5-HYB envelope; give the recipient key pair, not the symmetric keys."))
+       (let-values (((public secret)
+                     (recipient-key-material
+                      #:keyring keyring
+                      #:key-id (assoc-ref (bwk5-metadata #:sealed sealed)
+                                          'key-id)
+                      #:recipient-public-key recipient-public-key
+                      #:recipient-secret-key recipient-secret-key
+                      #:now now)))
+         (unless (and public secret)
+           (error
+            "open-envelope: opening a BWK5-HYB envelope needs both #:recipient-public-key and #:recipient-secret-key, or a recipient keyring entry."))
+         (bwk5-hyb-open #:sealed sealed
+                        #:recipient-public-key public
+                        #:recipient-secret-key secret
+                        #:enforce-expiry? enforce-expiry? #:now now
+                        #:max-age-seconds max-age-seconds)))
+      (else
+       (error
+        (format #f "open-envelope: unsupported ~a suite ~a."
+                seal-format-version suite))))))
+
+(define* (open-legacy-envelope #:key sealed encryption-key signing-key keyring
+                               (enforce-expiry? #t) (now (current-time))
+                               max-age-seconds
+                               (max-kdf-memory-kib
+                                default-open-max-memory-kib)
+                               (max-kdf-iterations
+                                default-open-max-iterations))
+  "Open a BWK3 envelope and return its plaintext string.
+
+   This is the only entry point for the legacy format, and it reads BWK3 only:
+   a BWK5 envelope or arbitrary text is refused by the version check before
+   anything else is parsed. There is no auto-detection and nothing here retries
+   with the current reader.
+
+   The key arguments, the refusal and the freshness rule are the ones
+   `open-envelope' documents; the body is the BWK3 Base16 payload, authenticated
+   by AES-256-GCM over the BWK3 header."
+  (unless sealed
+    (error "open-legacy-envelope: The 'sealed' was not found."))
+  (let* ((info (parse-legacy-envelope sealed))
          (key-id (assoc-ref info 'key-id))
          (body (assoc-ref info 'body))
-         ;; Resolving the keys and opening the body answer with the single
-         ;; refusal above. The freshness checks stay outside this catch on
-         ;; purpose: they run on values whose authenticity has already been
-         ;; established, so telling an operator "this expired" reveals nothing
-         ;; an attacker could not already see in the envelope's own header.
          (plaintext
           (call-with-error-handler
            (lambda ()
@@ -618,16 +905,72 @@ on every field, and returning either #t or #f representing validity status."
                             #:keyring keyring #:key-id key-id
                             #:encryption-key encryption-key
                             #:signing-key signing-key #:now now)))
-               ;; The tag is checked while the body is opened, so a plaintext
-               ;; exists only once the metadata has proved authentic.
                (open-authenticated-body
                 body encryption signing
-                #:associated-data (string->utf8 (envelope-header info))
+                #:associated-data
+                (string->utf8 (legacy-envelope-header info))
                 #:max-memory-kib max-kdf-memory-kib
                 #:max-iterations max-kdf-iterations)))
            (lambda (key args) (refuse-unreadable-envelope)))))
     (check-envelope-freshness info enforce-expiry? now max-age-seconds)
     plaintext))
+
+(define* (reseal-envelope #:key sealed encryption-key signing-key keyring
+                          recipient-public-key key-id created-at
+                          expires-at ttl-seconds (kdf default-kdf)
+                          (random-source random-bytes) (now (current-time)))
+  "Re-seal a BWK3 envelope as a BWK5 one.
+
+   The plaintext is read through `open-legacy-envelope' with the old keys and
+   sealed again with `seal-envelope': BWK5-SYM by default, or BWK5-HYB when
+   @var{recipient-public-key} is given. The old key id, creation time and
+   expiry are carried over unless @var{key-id}, @var{created-at},
+   @var{expires-at} or @var{ttl-seconds} say otherwise, so a migration cannot
+   silently make expired data live again.
+
+   The old data is opened even when it has expired, because the default is to
+   carry the old expiry into the new envelope; that envelope is then refused
+   exactly as the old one was. Give a new @var{expires-at} or @var{ttl-seconds}
+   to extend it."
+  (let ((metadata (envelope-metadata #:sealed sealed)))
+    (unless metadata
+      (error "reseal-envelope: not a BWK3 envelope."))
+    (let* ((plaintext (open-legacy-envelope #:sealed sealed
+                                            #:encryption-key encryption-key
+                                            #:signing-key signing-key
+                                            #:keyring keyring
+                                            #:enforce-expiry? #f
+                                            #:now now))
+           (new-key-id (or key-id (assoc-ref metadata 'key-id)
+                           default-key-id))
+           ;; A requested TTL counts from the migration, not from an old
+           ;; creation time it may already have outlived; without one, the old
+           ;; creation time is kept so the data keeps its age.
+           (new-created-at (or created-at
+                               (and (not ttl-seconds)
+                                    (assoc-ref metadata 'created-at))
+                               now))
+           (new-expires (cond (expires-at expires-at)
+                              (ttl-seconds #f)
+                              (else (assoc-ref metadata 'expires-at)))))
+      (if recipient-public-key
+          (seal-envelope #:plaintext plaintext
+                         #:recipient-public-key recipient-public-key
+                         #:key-id new-key-id
+                         #:created-at new-created-at
+                         #:expires-at new-expires
+                         #:ttl-seconds ttl-seconds
+                         #:random-source random-source)
+          (seal-envelope #:plaintext plaintext
+                         #:encryption-key encryption-key
+                         #:signing-key signing-key
+                         #:keyring keyring
+                         #:key-id new-key-id
+                         #:created-at new-created-at
+                         #:expires-at new-expires
+                         #:ttl-seconds ttl-seconds
+                         #:kdf kdf
+                         #:random-source random-source)))))
 
 ;; ====== Recipient-key mode ======
 ;;
@@ -756,40 +1099,32 @@ on every field, and returning either #t or #f representing validity status."
                          #:created-at current-timestamp
                          #:ttl-seconds ttl-seconds #:expires-at expires-at
                          #:random-source random-source))
-        ;; BWK3: resolve the keys (explicit or from the keyring) and seal the
-        ;; payload into a versioned, authenticated envelope.
-        (let-values (((effective-encryption-key effective-signing-key)
-                      (key-material #:keyring keyring #:key-id key-id
-                                    #:encryption-key encryption-key
-                                    #:signing-key signing-key)))
-          (unless effective-encryption-key
-            (error
-             "generate-token: The #:encryption-key keyword argument is required."))
-          (unless effective-signing-key
-            (error
-             "generate-token: The #:signing-key keyword argument is required."))
-          (seal-envelope #:plaintext base64-payload
-                         #:encryption-key effective-encryption-key
-                         #:signing-key effective-signing-key
-                         #:key-id key-id
-                         #:created-at current-timestamp
-                         #:ttl-seconds ttl-seconds #:expires-at expires-at
-                         #:kdf kdf
-                         #:random-source random-source)))))
+        ;; BWK5-SYM: the default writer since 2.0. `seal-envelope' resolves
+        ;; explicit keys or a keyring entry and seals the payload.
+        (seal-envelope #:plaintext base64-payload
+                       #:encryption-key encryption-key
+                       #:signing-key signing-key
+                       #:keyring keyring
+                       #:key-id key-id
+                       #:created-at current-timestamp
+                       #:ttl-seconds ttl-seconds #:expires-at expires-at
+                       #:kdf kdf
+                       #:random-source random-source))))
 
 (define* (unsafe-decrypt-token #:key token encryption-key signing-key
                                keyring
                                (enforce-expiry? #t) max-age-seconds
                                (max-kdf-memory-kib default-open-max-memory-kib)
                                (max-kdf-iterations default-open-max-iterations)
-                               (now (current-time))
+                               (now (current-time)) (seal-format 'bwk5)
                                recipient-public-key recipient-secret-key)
   "Decodes and validates a secure token created by `generate-token`.
 
   Tokens carry a version tag, a key id and an authentication tag inside the
   sealed body. The tag is checked *while* the token is opened, so tampering is
   reported explicitly and no plaintext exists before authenticity is
-  established. Anything that is not a current-version envelope is refused.
+  established. Anything that is not an envelope of the requested format is
+  refused.
 
   All cryptography is performed in this process (see the module
   `(bewaking crypto)`); no external command-line tools are involved.
@@ -800,6 +1135,9 @@ on every field, and returning either #t or #f representing validity status."
                         the envelope.
   #:key keyring:        Optional alist of key-id -> key entry. When supplied,
                         keys are selected using the token's own key id.
+  #:key seal-format:    @code{'bwk5} (the default) reads the current format;
+                        @code{'bwk3} reads the legacy format and only the legacy
+                        format, through `open-legacy-envelope'.
   #:key enforce-expiry?: When #t (the default), an envelope whose expiry has
                         passed is rejected.
   #:key max-age-seconds: Optional rotation policy; reject envelopes sealed
@@ -820,6 +1158,12 @@ on every field, and returning either #t or #f representing validity status."
 
   (unless token
     (error "decrypt-token: The 'token' was not found."))
+  (unless (memq seal-format '(bwk5 bwk3))
+    (error "decrypt-token: 'seal-format' must be 'bwk5 or 'bwk3."))
+  (when (and (eq? seal-format 'bwk3)
+             (or recipient-public-key recipient-secret-key))
+    (error
+     "decrypt-token: BWK3 data is opened with the symmetric keys, not a recipient key."))
   (unless (or recipient-public-key recipient-secret-key
               keyring encryption-key)
     (error "decrypt-token: The 'encryption-key' was not found."))
@@ -828,23 +1172,24 @@ on every field, and returning either #t or #f representing validity status."
     (error "decrypt-token: The 'signing-key' was not found."))
 
   (let* ((decrypted-payload
-          (if (or recipient-public-key recipient-secret-key)
-              (begin
-                (refuse-mixed-open-arguments "decrypt-token"
-                                             recipient-public-key
-                                             recipient-secret-key
-                                             encryption-key signing-key
-                                             keyring)
-                (bwk5-hyb-open #:sealed token
-                               #:recipient-public-key recipient-public-key
-                               #:recipient-secret-key recipient-secret-key
-                               #:enforce-expiry? enforce-expiry?
-                               #:max-age-seconds max-age-seconds
-                               #:now now))
+          (if (eq? seal-format 'bwk3)
+              (open-legacy-envelope #:sealed token
+                                    #:encryption-key encryption-key
+                                    #:signing-key signing-key
+                                    #:keyring keyring
+                                    #:enforce-expiry? enforce-expiry?
+                                    #:max-age-seconds max-age-seconds
+                                    #:max-kdf-memory-kib
+                                    max-kdf-memory-kib
+                                    #:max-kdf-iterations
+                                    max-kdf-iterations
+                                    #:now now)
               (open-envelope #:sealed token
                              #:encryption-key encryption-key
                              #:signing-key signing-key
                              #:keyring keyring
+                             #:recipient-public-key recipient-public-key
+                             #:recipient-secret-key recipient-secret-key
                              #:enforce-expiry? enforce-expiry?
                              #:max-age-seconds max-age-seconds
                              #:max-kdf-memory-kib
@@ -869,8 +1214,8 @@ on every field, and returning either #t or #f representing validity status."
                         (enforce-expiry? #t) max-age-seconds
                         (max-kdf-memory-kib default-open-max-memory-kib)
                         (max-kdf-iterations default-open-max-iterations)
-                        (now (current-time)) recipient-public-key
-                        recipient-secret-key)
+                        (now (current-time)) (seal-format 'bwk5)
+                        recipient-public-key recipient-secret-key)
   "Safely attempts to decrypt a given token.
    This function acts as a wrapper around `unsafe-decrypt-token`,
    catching any errors that occur during the decryption process.
@@ -881,6 +1226,8 @@ on every field, and returning either #t or #f representing validity status."
      signing-key: The key whose derived AES-256-GCM layer authenticates the
                   envelope.
      keyring: (Optional) alist of key-id -> key entry for key rotation.
+     seal-format: (Optional) 'bwk5 (the default) reads the current format;
+                  'bwk3 reads the legacy format only.
      enforce-expiry?: (Optional) when #t (the default) expired envelopes are rejected.
      max-age-seconds: (Optional) reject envelopes sealed longer ago than this.
      max-kdf-memory-kib: (Optional) the largest Argon2id memory cost an incoming
@@ -899,6 +1246,7 @@ on every field, and returning either #t or #f representing validity status."
                            #:encryption-key encryption-key
                            #:signing-key signing-key
                            #:keyring keyring
+                           #:seal-format seal-format
                            #:recipient-public-key recipient-public-key
                            #:recipient-secret-key recipient-secret-key
                            #:enforce-expiry? enforce-expiry?
@@ -1006,22 +1354,16 @@ on every field, and returning either #t or #f representing validity status."
                        #:created-at (or created-at (current-time))
                        #:ttl-seconds ttl-seconds #:expires-at expires-at
                        #:random-source random-source))
-      (let-values (((effective-encryption-key effective-signing-key)
-                    (key-material #:keyring keyring #:key-id key-id
-                                  #:encryption-key encryption-key
-                                  #:signing-key signing-key)))
-        (unless effective-encryption-key
-          (error "encrypt-object: The 'encryption-key' was not found."))
-        (unless effective-signing-key
-          (error "encrypt-object: The 'signing-key' was not found."))
-        (seal-envelope #:plaintext (base64-encode (serialize-payload payload))
-                       #:encryption-key effective-encryption-key
-                       #:signing-key effective-signing-key
-                       #:key-id key-id
-                       #:created-at (or created-at (current-time))
-                       #:ttl-seconds ttl-seconds #:expires-at expires-at
-                       #:kdf kdf
-                       #:random-source random-source))))
+      ;; BWK5-SYM: the default writer since 2.0.
+      (seal-envelope #:plaintext (base64-encode (serialize-payload payload))
+                     #:encryption-key encryption-key
+                     #:signing-key signing-key
+                     #:keyring keyring
+                     #:key-id key-id
+                     #:created-at (or created-at (current-time))
+                     #:ttl-seconds ttl-seconds #:expires-at expires-at
+                     #:kdf kdf
+                     #:random-source random-source)))
 
 (define* (encrypt-object #:key payload encryption-key signing-key
                          keyring (key-id default-key-id)
@@ -1055,7 +1397,7 @@ on every field, and returning either #t or #f representing validity status."
                                 (enforce-expiry? #t) max-age-seconds
                                 (max-kdf-memory-kib default-open-max-memory-kib)
                                 (max-kdf-iterations default-open-max-iterations)
-                                (now (current-time))
+                                (now (current-time)) (seal-format 'bwk5)
                                 recipient-public-key recipient-secret-key)
   "Reopen a string produced by `unsafe-encrypt-object`, returning the original
    Scheme datum. The envelope's authentication tag is checked as it is opened,
@@ -1068,6 +1410,8 @@ on every field, and returning either #t or #f representing validity status."
                  envelope.
    #:key keyring: Optional alist of key-id -> key entry. When supplied, keys
                  are selected using the sealed data's own key id.
+   #:key seal-format: 'bwk5 (the default) reads the current format; 'bwk3 reads
+                 the legacy format and only the legacy format.
    #:key enforce-expiry?: When #t (the default), an object whose envelope expiry
                  has passed is rejected.
    #:key max-age-seconds: Optional rotation policy; reject objects sealed longer
@@ -1083,6 +1427,12 @@ on every field, and returning either #t or #f representing validity status."
    #:returns: The original Scheme datum."
   (unless object
     (error "decrypt-object: The 'object' was not found."))
+  (unless (memq seal-format '(bwk5 bwk3))
+    (error "decrypt-object: 'seal-format' must be 'bwk5 or 'bwk3."))
+  (when (and (eq? seal-format 'bwk3)
+             (or recipient-public-key recipient-secret-key))
+    (error
+     "decrypt-object: BWK3 data is opened with the symmetric keys, not a recipient key."))
   (unless (or recipient-public-key recipient-secret-key
               keyring encryption-key)
     (error "decrypt-object: The 'encryption-key' was not found."))
@@ -1090,23 +1440,24 @@ on every field, and returning either #t or #f representing validity status."
               keyring signing-key)
     (error "decrypt-object: The 'signing-key' was not found."))
   (let* ((decrypted-payload
-          (if (or recipient-public-key recipient-secret-key)
-              (begin
-                (refuse-mixed-open-arguments "decrypt-object"
-                                             recipient-public-key
-                                             recipient-secret-key
-                                             encryption-key signing-key
-                                             keyring)
-                (bwk5-hyb-open #:sealed object
-                               #:recipient-public-key recipient-public-key
-                               #:recipient-secret-key recipient-secret-key
-                               #:enforce-expiry? enforce-expiry?
-                               #:max-age-seconds max-age-seconds
-                               #:now now))
+          (if (eq? seal-format 'bwk3)
+              (open-legacy-envelope #:sealed object
+                                    #:encryption-key encryption-key
+                                    #:signing-key signing-key
+                                    #:keyring keyring
+                                    #:enforce-expiry? enforce-expiry?
+                                    #:max-age-seconds max-age-seconds
+                                    #:max-kdf-memory-kib
+                                    max-kdf-memory-kib
+                                    #:max-kdf-iterations
+                                    max-kdf-iterations
+                                    #:now now)
               (open-envelope #:sealed object
                              #:encryption-key encryption-key
                              #:signing-key signing-key
                              #:keyring keyring
+                             #:recipient-public-key recipient-public-key
+                             #:recipient-secret-key recipient-secret-key
                              #:enforce-expiry? enforce-expiry?
                              #:max-age-seconds max-age-seconds
                              #:max-kdf-memory-kib
@@ -1131,8 +1482,8 @@ on every field, and returning either #t or #f representing validity status."
                          (enforce-expiry? #t) max-age-seconds
                          (max-kdf-memory-kib default-open-max-memory-kib)
                          (max-kdf-iterations default-open-max-iterations)
-                         (now (current-time)) recipient-public-key
-                         recipient-secret-key)
+                         (now (current-time)) (seal-format 'bwk5)
+                         recipient-public-key recipient-secret-key)
   "Safely reopen a string produced by `encrypt-object`. Wraps
    `unsafe-decrypt-object`, catching errors and returning #f instead of raising.
 
@@ -1143,6 +1494,7 @@ on every field, and returning either #t or #f representing validity status."
                             #:encryption-key encryption-key
                             #:signing-key signing-key
                             #:keyring keyring
+                            #:seal-format seal-format
                             #:recipient-public-key recipient-public-key
                             #:recipient-secret-key recipient-secret-key
                             #:enforce-expiry? enforce-expiry?

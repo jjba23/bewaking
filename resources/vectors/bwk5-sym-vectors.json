@@ -1,0 +1,44 @@
+{
+  "about": "BWK5-SYM envelopes sealed by (bewaking bewaking) 2.0.0. Sealing is deterministic once the inner salt, the GCM salt and the nonce are fixed, so this file pins the seal path and the open path.",
+  "version": "BWK5",
+  "suite": "BWK5-SYM",
+  "suiteByte": 1,
+  "license": "MIT",
+  "encryptionKey": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  "signingKey": "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f",
+  "envelopes": [
+    {
+      "name": "pbkdf2-empty",
+      "plaintext": "",
+      "kdf": "pbkdf2",
+      "keyId": "2026a",
+      "createdAt": 1800000000,
+      "expiresAt": 1800086400,
+      "randomDraws": ["0001020304050607", "101112131415161718191a1b1c1d1e1f", "202122232425262728292a2b"],
+      "header": "BWK5.2026a.1800000000.1800086400",
+      "envelope": "BWK5.2026a.1800000000.1800086400.MXBlOUjn0tnqBXXANA9a53fwwWjRMKGwfVVUr-q7r2aboq48HHroSKociJlQyIiECIf4RHcshGZgxFWUBFTIREQEQAwDNkY2AHYbWiHZicc3p-JmPCDhzALS"
+    },
+    {
+      "name": "pbkdf2-sentence",
+      "plaintext": "the quick brown fox jumps over the lazy dog",
+      "kdf": "pbkdf2",
+      "keyId": "2026a",
+      "createdAt": 1700000000,
+      "expiresAt": 1700003600,
+      "randomDraws": ["a0a1a2a3a4a5a6a7", "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf", "c0c1c2c3c4c5c6c7c8c9cacb"],
+      "header": "BWK5.2026a.1700000000.1700003600",
+      "envelope": "BWK5.2026a.1700000000.1700003600.A69ykJSG_Y-LUSTRFcGm-_7l6oo_3ffSlxJHc7V9b4F53FGLwyYqfeDORmt6O082Kc_rvi3YM34syNxOvPuBuLN60RkvhvLrcyIfsxFT8wCHMw_6bv8uru5i7t2WLtzKbswGQA5f13DBPs_SOSWfRPok8I14tsbk5fYpsDj4X4mt5m8xxSs"
+    },
+    {
+      "name": "argon2id",
+      "plaintext": "argon2id vector",
+      "kdf": "argon2id",
+      "kdfParameters": {"memoryKib": 64, "iterations": 1, "parallelism": 1},
+      "keyId": "2026a",
+      "createdAt": 1700000000,
+      "randomDraws": ["d0d1d2d3d4d5d6d7d8d9dadbdcdddedf", "e0e1e2e3e4e5e6e7e8e9eaebecedeeef", "f0f1f2f3f4f5f6f7f8f9fafb"],
+      "header": "BWK5.2026a.1700000000.-",
+      "envelope": "BWK5.2026a.1700000000.-.QinfpcxCUmena34_A6a1p3ktaY1f35bsZAfkiXhf7clMxzLEv8rhH12RiWbyR2XH1NraHA9PL17rf-4fv91T_8yHP8v7e7svu6pj-5mXO5jLe4gHAAAAQAAAAAABAAAIQA-1ts8s9-RwhYRzihBesHz-8Mk6L1D5PUQLdCloO7fs7s"
+    }
+  ]
+}
