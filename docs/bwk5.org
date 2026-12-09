@@ -13,9 +13,10 @@
 
 This is a *design draft* for
 [[https://github.com/jjba23/bewaking/issues/1][issue #1]], not a description
-of released behaviour. The Phase 1 primitives and the three garbling stages are
-implemented and covered by the suite; no BWK5 envelope is implemented yet.
-=BWK3= is still the only envelope format bewaking writes and reads, and
+of released behaviour. The Phase 1 primitives, the three garbling stages and the
+=BWK5-HYB= envelope are implemented and covered by the suite; the =BWK5-SYM=
+suite, the token and object wiring and the key files are not. =BWK3= is still
+the only envelope format the token and object pipeline writes and reads, and
 [[file:wire.org][the wire format specification]] is still normative for it.
 
 The document has two jobs:
@@ -52,7 +53,8 @@ public key (32)=, and the per-envelope KEM material is =ML-KEM ciphertext
 The 64-byte secret goes through HKDF-SHA256 with a transcript that binds the
 envelope header, the recipient key fingerprint and both KEM shares. The output
 keys drive the same layers bewaking already uses: AES-256-CBC inside, three
-garbling stages, AES-256-GCM outside, and Base16 on the envelope. The existing
+garbling stages, AES-256-GCM outside, and unpadded Base64url on the envelope,
+which is two thirds of the hexadecimal size BWK3 uses. The existing
 =string-garble= is the first stage; two more stages are defined in
 [[#layered-garbling][Layered garbling]]. All three stay obfuscation, not
 cryptography.
@@ -107,13 +109,16 @@ it gets a new suite identifier rather than a flag on this one.
   key commitment.
 - G3: keep the existing pipeline and add two more garbling stages:
   AES-256-CBC inner seal, three garbling stages, AES-256-GCM outer seal,
-  Base16 envelope.
+  unpadded Base64url envelope.
 - G4: one versioned envelope, no algorithm negotiation; the suite identifier
   lives inside the authenticated body.
 - G5: keep a compact symmetric suite for existing users and for cookies.
 - G6: an explicit migration path, never a silent downgrade.
 - G7: readable keys, a small CLI surface, published vectors, and documentation
   that says what is and is not protected.
+- G8: the smallest envelope encoding whose alphabet needs no escaping anywhere,
+  and no compression that cannot pay for itself; see [[#body-encoding][Body
+  encoding]].
 
 ** Non-goals
 
@@ -219,14 +224,17 @@ BWK5.<key-id>.<created-at>.<expires-at>.<body>
   body carries the fingerprint that actually binds the key.
 - =<created-at>= and =<expires-at>= keep their BWK3 meaning. =-= means no
   expiry. The header is associated data, so editing it breaks the tag.
-- =<body>= is =g3=-garbled Base16. It contains no dot, so splitting on =.= is
-  unambiguous, and every character is still a hex digit.
+- =<body>= is =g3=-garbled unpadded Base64url. Its alphabet (=A= to =Z=, =a=
+  to =z=, =0= to =9=, =-= and =_=) contains no dot, so splitting on =.= is
+  unambiguous, and no character needs escaping in a URL, a query string, a JSON
+  string or a cookie value. [[#body-encoding][Body encoding]] says why this
+  alphabet and not a smaller one.
 
 The sealed-file header stays =bewaking-sealed 1=. It names the two-line file
 layout, not the envelope version, so a BWK5 envelope in a sealed file is still
 a version 1 file.
 
-The raw body, after =g3= is removed and Base16 is decoded, starts with a
+The raw body, after =g3= is removed and Base64url is decoded, starts with a
 one-byte *suite identifier*:
 
 | suite | name      | meaning                                            |
@@ -237,8 +245,8 @@ one-byte *suite identifier*:
 
 The suite byte is inside the authenticated body, so an attacker cannot rewrite
 it without breaking the tag. The opener reads the version, ungarble =g3=,
-Base16-decodes the body, then reads the suite, and refuses anything it does not
-know. There is no downgrade path from =0x02= to =0x01=.
+Base64url-decodes the body, then reads the suite, and refuses anything it does
+not know. There is no downgrade path from =0x02= to =0x01=.
 
 ** The associated-data rule
 
@@ -253,15 +261,111 @@ For BWK5-HYB that is the suite, flags, fingerprint, ML-KEM ciphertext, X25519
 public key, commitment and nonce. For BWK5-SYM it is the suite, KDF identifier,
 KDF parameters, salt and nonce. The AES-256-GCM tag therefore authenticates the
 whole prefix, not just the ciphertext. The opener computes the associated data
-from the ungarbled prefix: it ungarbles =g3= and Base16-decodes the body first.
+from the ungarbled prefix: it ungarbles =g3= and Base64url-decodes the body
+first.
+
+* Body encoding
+:PROPERTIES:
+:CUSTOM_ID: body-encoding
+:END:
+
+The envelope body is *unpadded Base64url* (RFC 4648, Section 5), not Base16.
+Hexadecimal spends two characters on every byte; Base64url spends four on every
+three, so the same bytes take exactly two thirds of the room. The encoding is
+the one lever on envelope size that touches no cryptographic decision: the bytes
+are what they are, and how they are written down can still change while the
+format is a draft.
+
+** Why not a smaller alphabet
+
+An alphabet of N symbols carries log2(N) bits per character, so it needs at
+least 8 / log2(N) characters per byte, and a block scheme rounds that up to a
+whole number of characters per block. That rounding is what decides the answer:
+
+| alphabet      | symbols | characters per byte | safe on the wire            |
+|---------------+---------+---------------------+-----------------------------|
+| Base16        |      16 |                2.00 | yes                         |
+| Base32        |      32 |                1.60 | yes, and case-insensitive   |
+| Base45        |      45 |                1.50 | no: contains a space        |
+| "Base48"      |      48 |                1.50 | no standard defines it      |
+| Base58        |      58 |                1.37 | no standard alphabet        |
+| Base62        |      62 |                1.34 | no standard alphabet        |
+| *Base64url*   |      64 |              *1.33* | *yes*                       |
+| Base85, Z85   |      85 |                1.25 | no: needs escaping          |
+| Base91        |      91 |                1.23 | no: needs escaping          |
+
+There is no free lunch in that table. A 48-symbol alphabet carries 5.58 bits per
+character, whose bound is 1.43 characters per byte; three characters hold two
+bytes, so no block scheme gets below 1.5. A "Base48" would therefore be *larger*
+than Base64url, and nobody would recognise it, so it buys nothing but a private
+decoder. Every alphabet below 64 is worse than Base64url outright, and the
+alphabets above 64 buy six to eight percent by adding exactly the characters
+that must be escaped: Base85's double quote, angle brackets, ampersand and
+backslash grow a JSON string, an HTML attribute, an XML text node, a cookie
+value and a shell word, and the escaping costs more than the 6 percent saves. A
+body that has to be quoted is a body that will eventually be quoted wrong.
+
+Base64url is therefore the smallest encoding whose alphabet can be pasted
+anywhere: =A= to =Z=, =a= to =z=, =0= to =9=, =-= and =_=. Those are RFC 3986's
+unreserved characters, safe inside a JSON string, and every one of them is a
+=cookie-octet= (RFC 6265 forbids the double quote, comma, semicolon, backslash
+and whitespace in a cookie value). There is no dot to confuse the five-field
+split and no padding character to trim, re-add or double-escape on the way
+through a query string. It needs no new dependency and no new alphabet table: it
+is the 6-bit grouping crypto.scm already implements for Base64, with =+= and =/=
+swapped for =-= and =_=. The pair is =bytes->base64url=, which always writes the
+unpadded form, and =base64url->bytes=, which refuses every other spelling.
+
+** Canonical form
+
+The body MUST be the unpadded encoding, and a reader MUST reject everything
+else: a padding character, a character outside the base64url alphabet, a length
+of 1 modulo 4, and a final symbol whose unused low bits are not zero. One byte
+string then has exactly one envelope spelling, which is what makes the published
+vectors and any "is this the token I issued?" comparison trustworthy.
+
+Base64url is case-sensitive. A carrier that folds case, such as a DNS label or a
+proxy that normalises header values, breaks the envelope, because the tag no
+longer verifies and the envelope is refused: loud, not silent. BWK3's
+hexadecimal body was decoded case-insensitively, so this is a change in carrier
+requirements and is recorded as one. A deployment that must live behind such a
+carrier needs a distinct suite or envelope version with Base32 (1.6 characters
+per byte, still a fifth smaller than hex), never a fallback from the canonical
+encoding.
+
+** Why not compress
+
+Compression cannot help here, and a measurement settles it faster than an
+argument. The raw body is 93 percent ML-KEM-768 ciphertext, plus a 32-byte
+X25519 ephemeral public key, a 16-byte commitment, a nonce and a GCM tag.
+Ciphertext is indistinguishable from random by construction, so zlib has nothing
+to find: 1088 random bytes at level 9 compress to 1099, eleven bytes *more* than
+the input. Compressing the envelope, before or after encryption, is a loss.
+
+What is left to compress is the payload, and it is far too small to pay for. A
+token payload is a couple of hundred bytes of s-expression text. A 97-byte datum
+with an owner, an ACL and a timestamp deflates to 76 bytes: 21 bytes, 0.5 percent
+of a BWK5 envelope, and buying it costs a zlib dependency (or a libz FFI binding),
+a length field, and the decompression limit that length field then demands.
+Rejected on the numbers.
+
+A payload large enough to want compression is the wrong shape for this format
+anyway: seal it as a file or store it server side, as [[#size-budget][the size
+budget]] says. There is also a cheaper lever nobody has pulled. The pipeline
+expands the plaintext 1.78 times before it is encrypted, because the payload is
+Base64'd twice: once on =write(datum)= and again on the inner CBC ciphertext.
+Turning the three garbling stages into bytevector permutations instead of string
+permutations would delete both Base64 layers, so 1.78 would become 1.0. It saves
+nothing on the KEM material that dominates a small envelope, so this draft
+leaves it out; a suite built for kilobyte payloads should take it.
 
 * BWK5-HYB body
 :PROPERTIES:
 :CUSTOM_ID: bwk5-hyb-body
 :END:
 
-The layout is the raw body before =g3= and Base16. The envelope carries
-=g3(Base16(raw body))=.
+The layout is the raw body before =g3= and Base64url. The envelope carries
+=g3(Base64url(raw body))=.
 
 #+begin_src text
 suite(1) = 0x02
@@ -275,7 +379,7 @@ ciphertext(n)                   AES-256-GCM over the garbled inner seal
 tag(16)
 #+end_src
 
-The raw body is Base16 and then =g3=-garbled in the envelope. The raw body
+The raw body is Base64url and then =g3=-garbled in the envelope. The raw body
 overhead before the ciphertext is 1166 bytes, and the tag adds 16 more.
 
 - *fingerprint* is the first 16 bytes of SHA-256 over the 1216-byte recipient
@@ -301,7 +405,7 @@ inner      = "BWK5i" || version(1) = 0x01 || iv(16)
              || AES-256-CBC(k_inner, iv, PKCS#7(payload))
 inner_text = g2(Base64(inner))
 ciphertext = AES-256-GCM(k_outer, nonce, inner_text, associated-data)
-body       = g3(Base16(suite || flags || ... || ciphertext || tag))
+body       = g3(Base64url(suite || flags || ... || ciphertext || tag))
 #+end_src
 
 - The magic =BWK5i= and the inner version byte are a format check, not a
@@ -327,8 +431,8 @@ garble is obfuscation. Neither is asked to resist a cryptanalyst on its own.
 :END:
 
 BWK5 garbles three layers, each with a different reversible permutation. The
-transforms preserve length and characters, so Base64 stays Base64 and Base16
-stays Base16. The outer pipeline keeps CBC, GCM and Base16, and =string-garble=
+transforms preserve length and characters, so Base64 stays Base64 and Base64url
+stays Base64url. The outer pipeline keeps CBC, GCM and Base64url, and =string-garble=
 stays as =g1=. It moves to the payload so each layer carries one stage; the old
 inner-seal position now carries =g2=. BWK5 is a new version, so a BWK3 reader is
 not expected to follow it.
@@ -401,7 +505,7 @@ u3(t) = reverse(q3) || reverse(q2) || reverse(q4) || reverse(q1)
 |-------+---------------------------+------------------------------|
 | =g1=  | =Base64(write(datum))=    | before the inner AES-256-CBC |
 | =g2=  | =Base64(inner seal)=      | before the outer AES-256-GCM |
-| =g3=  | =Base16(raw body)=        | last, before the envelope dot |
+| =g3=  | =Base64url(raw body)=     | last, before the envelope dot |
 
 The header is not garbled: =key-id=, =created-at= and =expires-at= stay
 readable for rotation and audit. Only the body is garbled.
@@ -466,8 +570,8 @@ commitment = HMAC-SHA256(k_commit, transcript)[0 .. 16)
   recipient key derives different keys and fails.
 - The commitment is checked in constant time *before* AEAD decryption. It is a
   MAC over the transcript under a key derived from the same shared secret. It
-  does not reveal the secret. It costs 16 raw bytes, or 32 hexadecimal
-  characters, per envelope.
+  does not reveal the secret. It costs 16 raw bytes, or 22 Base64url characters,
+  per envelope.
 - Why a commitment at all? AES-GCM is not key-committing: in principle a
   ciphertext can authenticate under more than one key. A hybrid KEM adds more
   key material and more ways for that to matter. The 16-byte commitment makes a
@@ -480,7 +584,7 @@ commitment = HMAC-SHA256(k_commit, transcript)[0 .. 16)
 ** What the opener does
 
 1. Reject anything that is not a well-formed =BWK5= envelope.
-2. Ungarble the body with =g3=, then Base16-decode it. Parse the header, the
+2. Ungarble the body with =g3=, then Base64url-decode it. Parse the header, the
    suite and the body prefix. Refuse an unknown suite, a non-zero flags byte,
    or a length that cannot be right for the suite.
 3. Resolve the key id to a recipient key pair. Verify the fingerprint against
@@ -509,8 +613,8 @@ tag has proved the envelope genuine.
 :CUSTOM_ID: bwk5-sym-body
 :END:
 
-The layout is the raw body before =g3= and Base16; the envelope carries
-=g3(Base16(raw body))=.
+The layout is the raw body before =g3= and Base64url; the envelope carries
+=g3(Base64url(raw body))=.
 
 #+begin_src text
 suite(1) = 0x01
@@ -626,39 +730,45 @@ the other suite.
 :CUSTOM_ID: api-and-cli
 :END:
 
-** Scheme API (proposed)
+** Scheme API
+
+The envelope an application seals to a recipient key is implemented, in
+=(bewaking bwk5)=:
+
+| Function                     | Purpose                                                             |
+|------------------------------+---------------------------------------------------------------------|
+| =bwk5-fingerprint= k~       | the 16-byte fingerprint of a 1216-byte hybrid public key             |
+| =bwk5-envelope?= s~         | whether a value is a well-formed =BWK5= envelope                     |
+| =bwk5-metadata= #:sealed= s~ | version, key id and stamps without a key (a claim, not a decision)   |
+| =bwk5-hyb-seal= ...~        | seal a string to a recipient public key                              |
+| =bwk5-hyb-open= ...~        | open it with both halves of the recipient key                        |
 
 #+begin_src scheme
-(use-modules (bewaking bewaking))
+(use-modules (rnrs bytevectors) (bewaking bwk5) (bewaking crypto))
 
-;; Generate a recipient key pair. The secret is a bytevector; the hex
-;; accessors are for files and command lines.
-(define keypair (generate-recipient-keypair))
-(define public-hex (recipient-public-key-hex keypair))
-(define key-id (recipient-key-id keypair))          ; "pq-9f2c1a7b4e0d3c58"
+;; A recipient key pair, as two bytevectors: 1216 and 2432 bytes.
+(define-values (public-key secret-key) (bwk5-hybrid-keypair))
 
-;; Seal to the public key.
+;; Seal to the public key. The key id defaults to "pq-" followed by the first
+;; eight bytes of the fingerprint, so a fresh key needs no naming.
 (define sealed
-  (seal-envelope #:plaintext "a secret"
-                 #:recipient-public-key public-hex
-                 #:key-id key-id
+  (bwk5-hyb-seal #:plaintext "a secret"
+                 #:recipient-public-key public-key
                  #:ttl-seconds (* 24 3600)))
 
-;; Open with the key pair: the public half is needed for the fingerprint.
-(open-envelope #:sealed sealed
-               #:recipient-key keypair)
+;; Open it. The public half is required: the fingerprint in the body is what
+;; binds the envelope to the key that may open it.
+(bwk5-hyb-open #:sealed sealed
+               #:recipient-public-key public-key
+               #:recipient-secret-key secret-key)
+;; => "a secret"
 
-;; The token API keeps its shape; only the key arguments change.
-(define token
-  (generate-token #:recipient-public-key public-hex
-                  #:key-id key-id
-                  #:get-owner-details get-owner-details))
-
-(decrypt-token #:token token
-               #:recipient-key keypair)
+;; What the header claims, with no key involved.
+(bwk5-metadata #:sealed sealed)
+;; => ((version . "BWK5") (key-id . "pq-...") (created-at . 1...) (expires-at . 1...))
 #+end_src
 
-The exact names will be settled in Phase 3. The constraints are fixed:
+The token and object surface settles in Phase 3. Its constraints are fixed:
 
 - exactly one key mode per call: either =#:encryption-key= + =#:signing-key=,
   or =#:recipient-public-key= for sealing, or =#:recipient-key= (public and
@@ -733,48 +843,101 @@ envelope tag, a new reader, no silent fallback.
 :CUSTOM_ID: size-budget
 :END:
 
-Base16 doubles every byte, and the hybrid KEM material is large. These are
-estimates from the layout above; the implementation will publish measured
-sizes. Garbling preserves length, so the three stages add no bytes.
+Base64url spends four characters on every three bytes, and the hybrid KEM
+material is large anyway. These are calculated from the layout above; the
+implementation will publish measured sizes. Garbling preserves length, so the
+three stages add no bytes.
 
-| Material                          | Raw bytes | Encoded characters |
-|-----------------------------------+-----------+--------------------|
-| Recipient public key              |      1216 |               2432 |
-| Recipient secret key              |      2432 |               4864 |
-| Per-envelope prefix               |      1166 |               2332 |
-| GCM tag                           |        16 |                 32 |
-| Inner magic + version + IV        |        22 |                 44 |
-| Envelope header (ASCII, typical)  |       ~50 |                ~50 |
+| Material                          | Raw bytes | Base64url | (Base16) |
+|-----------------------------------+-----------+-----------+----------|
+| Recipient public key              |      1216 |      1622 |     2432 |
+| Recipient secret key              |      2432 |      3243 |     4864 |
+| Per-envelope prefix               |      1166 |      1555 |     2332 |
+| GCM tag                           |        16 |        22 |       32 |
+| Inner magic + version + IV        |        22 |        30 |       44 |
+| Envelope header (ASCII, typical)  |       ~50 |       ~50 |      ~50 |
 
 The total is roughly
 
 #+begin_src text
-BWK5-HYB envelope ≈ 2490 + 2.67 × len(Base64(payload))   hexadecimal characters
+BWK5-HYB envelope ≈ 1665 + 1.78 × len(Base64(payload))   base64url characters
 #+end_src
 
-Examples, for the Base64 payload length shown:
+which is two thirds of the =2490 + 2.67 × len(Base64(payload))= that a
+hexadecimal envelope costs. For the Base64 payload length shown:
 
-| Base64 payload | Envelope (approx.) | Fits a 4 KiB cookie? |
-|----------------+--------------------+----------------------|
-|              0 |             2.5 KB | yes                   |
-|            256 |             3.2 KB | yes, with little room |
-|            512 |             3.8 KB | borderline            |
-|           1024 |             5.2 KB | no                    |
+| Base64 payload | Base16 envelope | Base64url envelope | Fits a 4 KiB cookie? |
+|----------------+-----------------+--------------------+----------------------|
+|              0 |          2.5 KB |             1.7 KB | yes                  |
+|            256 |          3.2 KB |             2.1 KB | yes                  |
+|            512 |          3.8 KB |             2.6 KB | yes                  |
+|           1024 |          5.2 KB |             3.5 KB | yes                  |
 
 A browser cookie is limited to about 4096 bytes for the name, the value and the
-attributes. A 512-byte Base64 payload gives a 3.8 KB token; with a typical
-=Set-Cookie= header (=session=, =Path=, =HttpOnly=, =Secure= and =SameSite=)
-the header is about 4.0 KB, just under the limit and with almost no room. Treat
-that as borderline, not safe: a longer cookie name or one more attribute breaks
-it. The guidance is therefore:
+attributes. In the table's unit the boundary moves from roughly 256 to roughly
+1280 characters of Base64 payload, which is a datum of about 1 KiB, and a
+typical =Set-Cookie= header (=session=, =Path=, =HttpOnly=, =Secure= and
+=SameSite=) adds about 0.1 KB on top, which still fits. Past that the cookie is
+out of room, and a longer cookie name or one more attribute only makes it
+worse. The guidance is therefore:
 
-- *BWK5-HYB* is for sealed files, server-side state, objects and other carriers
-  that are not a single cookie.
-- *BWK5-SYM* is the default for cookies, or for any deployment that has not
-  moved to recipient keys.
-- If a hybrid cookie is required, store the envelope server-side and put a
-  short random handle in the cookie. That is a different feature; BWK5 does not
-  build it.
+- *BWK5-HYB* fits a single cookie up to about a 1 KiB datum; above that it is
+  for sealed files, server-side state, objects and other carriers.
+- *BWK5-SYM* stays the default for cookies that must stay small, and for any
+  deployment that has not moved to recipient keys.
+- If a hybrid cookie must carry more than about 1 KiB, store the envelope
+  server-side and put a short random handle in the cookie. That is a different
+  feature; BWK5 does not build it.
+
+Two honest notes on this table. 93 percent of the prefix is the ML-KEM-768
+ciphertext, so shrinking it further is not an encoding question: ML-KEM-512 has
+a 768-byte ciphertext and saves 320 raw bytes, 427 Base64url characters, but it
+is a NIST category 1 parameter set where 768 is category 3. That is a different
+suite identifier and a security decision, not a size optimisation to slip into
+this one. And the key file format in [[#keys-and-key-ids][Keys and key ids]] is
+still hexadecimal text, which is separate from the envelope: moving it to
+Base64url as well would make the secret key file 3.2 KB instead of 4.9 KB, and
+that is a question for [[#open-questions][Open questions]].
+
+* Measurements
+:PROPERTIES:
+:CUSTOM_ID: measurements
+:END:
+
+These are measured, not modelled: =(bewaking bwk5)= and the primitives below it,
+one thread, one process, libgcrypt 1.12.4 and Guile 3.0.11 on an AMD Ryzen 5
+7640U. The timed body is the operation alone, with a warm-up run first and no
+I/O; the mean and the best of the runs are both listed because a Guile garbage
+collection lands inside some runs and moves the mean, while the best is what a
+quiet process sees.
+
+| Operation                       | Mean ms | Best ms | Runs |
+|---------------------------------+---------+---------+------|
+| hybrid key pair generation      |    2.98 |    2.79 |   20 |
+| X25519 key pair generation      |    0.13 |    0.12 |   50 |
+| hybrid encapsulation            |    0.33 |    0.29 |  200 |
+| hybrid decapsulation            |    0.52 |    0.46 |  200 |
+| seal, 256-byte payload          |    0.51 |    0.43 |  200 |
+| open, 256-byte payload          |    0.30 |    0.26 |  200 |
+
+A second run on the same machine put seal at 0.69 ms mean and open at 0.34 ms
+mean, which is the run-to-run spread to expect from these numbers. They are a
+guide to the order of magnitude, not a promise.
+
+What the table says about the design:
+
+- *Key generation costs about ten times an envelope.* Three milliseconds is a
+  key ceremony, not a request. A deployment that generates a recipient key pair
+  per request has chosen the wrong shape; one that does it once and seals
+  envelopes is fine.
+- *Sealing and opening are dominated by the KEM, not by the payload.* The seal
+  adds the inner CBC, three garble passes, the outer GCM and the size of the
+  payload to 0.33 ms of encapsulation; a 1 MiB payload is the case where the
+  cipher and the permutations start to matter, and it is the case the suite
+  round-trips rather than measures.
+- *The hybrid is cheap enough to be the default once the format is the default.*
+  Nothing here argues for keeping BWK5-HYB off a request path; the size budget,
+  not the speed, is what keeps it out of cookies.
 
 * Security considerations
 :PROPERTIES:
@@ -898,28 +1061,65 @@ wiring is issue #4.
 
 ** Phase 2b: BWK5-HYB envelope (issue #4)
 
+The envelope lives in =(bewaking bwk5)=. It is a separate module on purpose:
+`bewaking.scm` still writes and reads BWK3, and nothing about the released
+pipeline changes until Phase 4 decides the migration.
+
+- [X] Move the three garbling stages into =(bewaking crypto)= so both envelope
+  versions can compose them without a module cycle; =(bewaking bewaking)=
+  re-exports =string-garble=, =string-garble-2= and =string-garble-3=, so its
+  public API is unchanged and the existing garble tests still pin them.
+- [X] Add =sha256-bytes= to =(bewaking crypto)= (libgcrypt's one-shot digest,
+  checked against FIPS 180-4) for the fingerprint and the HKDF salt.
 - [ ] Refactor the version check into a dispatch table without changing BWK3
   behaviour. The existing vectors must still pass.
-- [ ] Parse and serialise the HYB body, including the flags, fingerprint,
+- [X] Parse and serialise the HYB body, including the flags, fingerprint,
   commitment and length checks.
-- [ ] Implement the key schedule and the associated-data rule.
-- [ ] Wire =g1= into the payload, =g2= into the inner Base64 and =g3= into the
+- [X] Implement the key schedule and the associated-data rule.
+- [X] Wire =g1= into the payload, =g2= into the inner Base64 and =g3= into the
   body.
-- [ ] Test that a missing, doubled or wrong garble stage is refused.
-- [ ] Implement seal and open with a recipient key pair.
-- [ ] Add the fingerprint check and the commitment check before AEAD.
+- [X] Add =bytes->base64url= and =base64url->bytes= to =(bewaking crypto)=:
+  RFC 4648 Section 5's alphabet, unpadded only, rejecting padding, =+= and =/=,
+  a length of 1 modulo 4 and non-zero trailing bits. The suite pins the RFC's
+  vectors, the =-= and =_= alphabet, every length from 0 to 96 bytes, and each
+  non-canonical spelling.
+- [X] Encode the body and decode it as Base64url in place of Base16, and pin a
+  size test: a BWK5-HYB envelope with an empty payload is 1700 characters or
+  fewer (it measures about 1685, and the test also fails if it ever drops below
+  1600, which is what a regression to Base16 would look like).
+- [X] Test that a missing, doubled or wrong garble stage is refused.
+- [X] Implement seal and open with a recipient key pair.
+- [X] Add the fingerprint check and the commitment check before AEAD, both with
+  =constant-time-equal?=, and one refusal message for every cryptographic
+  failure.
 - [ ] Add BWK5-HYB vectors. The seal path is randomised by the KEM, so the
   vectors pin the open path from a fixed secret key and ciphertext; the seal
   path is covered by a KEM KAT and a round-trip. If the backend exposes its
   randomness, add a deterministic seal vector too.
-- [ ] Measure key generation, encapsulation, decapsulation, seal and open on
-  named hardware, and publish the numbers with the release.
+- [X] Add =resources/vectors/bwk5-hyb-vectors.json=: one fixed recipient key
+  pair and three envelopes, each with the plaintext it must give back and the
+  commitment its raw body must carry, opened at a fixed instant so a recorded
+  expiry never starts failing. The file was produced by this implementation;
+  Phase 5's second implementation is what turns it into an interop check, and
+  the note in the file says so instead of claiming more.
+- [X] Measure key generation, encapsulation, decapsulation, seal and open on
+  named hardware: see [[#measurements][Measurements]].
 
 Acceptance: the three garble stages are in place; round-trip for empty,
 1-byte, 1 KiB and 1 MiB payloads; every single-bit change in the header, KEM
 material, commitment, nonce, ciphertext and tag is refused; a different
-recipient key is refused; an unknown suite is refused; no plaintext is
-returned before the tag verifies.
+recipient key is refused; an unknown suite is refused; a body that is padded, or
+spells the =+= or =/= character, or carries non-zero trailing bits, is refused;
+no plaintext is returned before the tag verifies.
+
+What the suite covers today: round-trips for the empty string, one byte, five
+bytes, a 39-byte sentence, a 1 KiB payload and non-ASCII text; a flipped bit in
+each of the nine body regions and in each header field; the wrong key pair; the
+wrong public half against the right secret half; an unknown suite; a non-zero
+flags byte; a truncated body; a body that is not Base64url; a BWK3 envelope;
+=g3= applied twice and =g3= skipped; expiry and max-age, including that a
+tampered envelope reports tampering rather than expiry. The 1 MiB payload and
+the published vectors are still open.
 
 ** Phase 3: API, CLI and key ring (issue #5)
 
@@ -994,13 +1194,15 @@ build; the suite is green; the review is signed off.
 - *Negative:* wrong secret key, wrong key id, a secret-only open input,
   fingerprint mismatch, commitment mismatch, tampered KEM ciphertext, tampered
   X25519 public key, tampered header, tampered nonce, tampered tag, unknown
-  suite, non-zero flags, truncated body, trailing bytes, non-canonical Base16,
+  suite, non-zero flags, truncated body, trailing bytes, non-canonical Base64url
+  (padding, a =+= or =/=, a length of 1 modulo 4, non-zero trailing bits),
   a BWK3 envelope through the BWK5 opener.
 - *Interop:* OpenSSL 3.5's ML-KEM-768 and X25519 component operations,
   concatenated in RFC 10024 order, for the hybrid secret; a second
   implementation for the full envelope.
 - *Property:* ~string-ungarble(string-garble(s))~ returns ~s~ for random
-  strings; Base16 round-trips; no plaintext before the tag; sealing twice gives
+  strings; Base64url round-trips and rejects every non-canonical spelling; no
+  plaintext before the tag; sealing twice gives
   different bytes.
 - *Fuzz:* the envelope parser and the body parser with random and mutated
   input; no crash, no unbounded allocation, no plaintext.
@@ -1075,7 +1277,7 @@ can disagree with one without re-reading the whole document.
 - *D4: Suite in the body.* The suite identifier is authenticated associated
   data, not a negotiable header field.
 - *D5: Keep the pipeline.* AES-256-CBC inside, three garbling stages,
-  AES-256-GCM outside, Base16 on the envelope.
+  AES-256-GCM outside, unpadded Base64url on the envelope.
 - *D6: One KEM secret, two derived keys.* BWK5-HYB derives the inner and outer
   keys from one shared secret. The two-key separation of BWK3 applies to
   BWK5-SYM, where the two keys are independent. A deployment that needs
@@ -1085,6 +1287,13 @@ can disagree with one without re-reading the whole document.
 - *D8: Three garbling stages.* =g1= on the payload, =g2= on the inner Base64,
   =g3= on the body. They preserve length and are obfuscation, not extra
   encryption.
+- *D9: Base64url, not Base16, and no compression.* The envelope body is
+  unpadded Base64url (RFC 4648, Section 5): the smallest standard alphabet that
+  needs no escaping, and two thirds of the hexadecimal size. A smaller alphabet
+  such as Base48 or Base45 is larger, and one larger than 64 needs escaping, so
+  nothing beats 1.33 characters per byte. Compression is refused with a
+  measurement: the body is ciphertext, and compressing 1088 random bytes yields
+  1099, while the payload is too small for the saving to pay for a dependency.
 
 * References
 :PROPERTIES:
@@ -1104,6 +1313,12 @@ can disagree with one without re-reading the whole document.
   Encryption]] -- the base-mode design this envelope resembles.
 - [[https://www.rfc-editor.org/rfc/rfc2119.html][RFC 2119]] -- the requirement
   words used here.
+- [[https://www.rfc-editor.org/rfc/rfc4648.html][RFC 4648: The Base16, Base32,
+  and Base64 Data Encodings]] -- Section 5's URL- and filename-safe Base64
+  alphabet, with Section 3.2 allowing the unpadded form used here.
+- [[https://www.rfc-editor.org/rfc/rfc6265.html][RFC 6265: HTTP State
+  Management Mechanism]] -- the =cookie-octet= grammar a cookie value has to
+  satisfy.
 - [[https://www.youtube.com/watch?v=_MoRcYLN-7U][Computerphile: Post Quantum
   Cryptography]] -- the background video linked from the issue.
 - [[https://docs.openssl.org/master/man7/EVP_PKEY-ML-KEM/][OpenSSL:
@@ -1122,3 +1337,10 @@ can disagree with one without re-reading the whole document.
   yet.
 - 2026-12-09: Added the three garbling stages and split the work into issues
   #2-#7.
+- 2026-12-09: Chose unpadded Base64url for the envelope body instead of Base16,
+  which is two thirds of the size, and rejected compression with a measurement;
+  see [[#body-encoding][Body encoding]] and D9.
+- 2026-12-09: Implemented the =BWK5-HYB= envelope in =(bewaking bwk5)=, with
+  =sha256-bytes=, =bytes->base64url= and =base64url->bytes= in
+  =(bewaking crypto)= and the three garble stages moved there as well. Phase 2b
+  is closed except for the published vectors and the measurements.

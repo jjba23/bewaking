@@ -106,10 +106,11 @@ of JavaScript, and =#:path "/"= makes it apply to the whole site. The cookie's
 lifetime should match =#:token-validity-seconds=: a cookie that outlives its
 token only annoys users with "half-logged-in" states.
 
-The planned BWK5-HYB envelope carries about 2.3 KB of KEM material in
-hexadecimal. A 512-byte payload already pushes a cookie to the 4 KiB limit, so
-keep the symmetric suite for session cookies, or store the hybrid envelope
-server-side and send a handle. See
+The planned BWK5-HYB envelope carries about 1.6 KB of KEM material in
+Base64url, so a 1 KiB payload still fits inside a 4 KiB cookie; the same token
+in hexadecimal would spend 2.4 KB before the payload and run out of room at a
+512-byte one. Small hybrid cookies are therefore usable, and anything larger
+belongs server-side with a short handle in the cookie. See
 [[file:bwk5.org::#size-budget][the BWK5 size budget]].
 
 ** Protecting a route

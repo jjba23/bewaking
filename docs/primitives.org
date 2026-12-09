@@ -70,6 +70,8 @@ process, so there is no subprocess to spawn, no shell to quote against, and no
 | ~base64-encode~ / ~base64-decode~ | a string                                                                                                              | Base64 text / the decoded string                            |
 | ~bytes->base16~ / ~bytes->base64~ | a bytevector                                                                                                          | the encoded text                                            |
 | ~base64->bytes~                   | a Base64 string                                                                                                       | the decoded bytevector                                      |
+| ~bytes->base64url~                | a bytevector                                                                                                          | unpadded Base64url text                                     |
+| ~base64url->bytes~                | an unpadded Base64url string                                                                                          | the decoded bytevector (any other spelling raises)          |
 | ~random-bytes~                    | =#:length= (default 8)                                                                                                | strong random bytes from libgcrypt                          |
 
 AES-256-CBC, AES-256-GCM, PBKDF2 and Argon2id come from libgcrypt, the C library
@@ -78,8 +80,11 @@ for ciphers or key derivation; the module binds ~gcry_cipher_*~,
 ~gcry_kdf_derive~ and the stateful ~gcry_kdf_open~ / ~gcry_kdf_compute~ /
 ~gcry_kdf_final~ trio itself with Guile's FFI. Argon2id needs libgcrypt 1.11 or
 newer, and ~argon2id-available?~ reports whether the loaded library has it.
-HMAC-SHA256 uses =guile-gcrypt='s ~sign-data~, and the encodings are plain
-Scheme.
+HMAC-SHA256 uses =guile-gcrypt='s ~sign-data~, a bare SHA-256 digest and the
+encodings are plain Scheme, and the three garbling stages live here too, so both
+envelope versions compose them without depending on each other. The garbles are
+length-preserving permutations and nothing more: see
+[[file:bwk5.org::#layered-garbling][Layered garbling]].
 
 #+begin_src scheme
 (use-modules (bewaking crypto))
@@ -94,6 +99,36 @@ Scheme.
 (hmac-sha256-hex "Jefe" "what do ya want for nothing?")
 ;; => "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
 #+end_src
+
+*** Base64url and the envelope body
+:PROPERTIES:
+:CUSTOM_ID: base64url
+:END:
+
+~bytes->base64url~ and ~base64url->bytes~ write and read RFC 4648, Section 5:
+Base64's alphabet with =-= and =_= in place of =+= and =/=, and no padding. Four
+characters carry three bytes, which is two thirds of what Base16 spends, and
+every character is an RFC 3986 unreserved character and a =cookie-octet=, so an
+encoded body needs no escaping in a URL, a query string, a JSON string or a
+cookie value.
+
+The decoder accepts exactly the canonical spelling: no padding, no whitespace, no
+=+= or =/=, no length of 1 modulo 4, and the bits a trailing character leaves
+unused must be zero. One byte string therefore has one encoding, which is what
+makes a stored-token lookup, or a comparison of two envelopes, mean something.
+
+#+begin_src scheme
+(use-modules (rnrs bytevectors) (bewaking crypto))
+
+(bytes->base64url (string->utf8 "foobar"))   ; => "Zm9vYmFy"
+(bytes->base64url (base16->bytes "fbff"))    ; => "-_8", where Base64 writes "+/8"
+(base64url->bytes "-_8")                     ; => #vu8(251 255)
+(base64url->bytes "Zg==")                    ; raises: padding is not canonical
+#+end_src
+
+BWK5 writes its envelope body this way; see
+[[file:bwk5.org::#body-encoding][Body encoding]] for the alphabet comparison and
+for why no compression helps.
 
 *** Interoperability with OpenSSL
 :PROPERTIES:

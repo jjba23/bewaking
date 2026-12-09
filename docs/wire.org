@@ -354,10 +354,14 @@ attacker to steer, and no path that retries with an older shape.
 This section is not normative. It records the direction for the next envelope
 version so that this document is not read as the final word on post-quantum
 key establishment. BWK3 remains the only format this document specifies, and
-the only one the released code writes and reads.
+the only one the released token and object pipeline writes and reads.
 
-BWK5 keeps the five-field envelope and the Base16 body, adds a suite byte, and
-defines two suites:
+The =BWK5-HYB= body below is implemented in =(bewaking bwk5)= and pinned by the
+suite; it becomes normative here when Phase 5 of [[file:bwk5.org][the design]]
+moves it into this document.
+
+BWK5 keeps the five-field envelope and replaces the Base16 body with unpadded
+Base64url, adds a suite byte, and defines two suites:
 
 - =0x01=, BWK5-SYM: the existing two-key symmetric pipeline, with the body
   prefix authenticated as associated data;
@@ -373,9 +377,12 @@ commitment(16) nonce(12) ciphertext(n) tag(16)
 
 and the shared secret follows RFC 10024's order: ML-KEM first, X25519 second.
 The pipeline keeps =string-garble= as g1 and adds g2 and g3: g1 on the Base64
-payload, g2 on the inner Base64 seal, and g3 on the final Base16 body. The
+payload, g2 on the inner Base64 seal, and g3 on the final Base64url body. The
 header is not garbled. The transforms are defined in
-[[file:bwk5.org::#layered-garbling][Layered garbling]]. The full layout, key
+[[file:bwk5.org::#layered-garbling][Layered garbling]], and
+[[file:bwk5.org::#body-encoding][Body encoding]] says why the body is Base64url
+(1.33 characters per byte) rather than Base16 (2) and why compression earns
+nothing. The full layout, key
 schedule and migration rules are in
 [[file:bwk5.org][BWK5: hybrid post-quantum envelopes]]. When BWK5 ships, its
 bytes move into this document and the vectors decide.

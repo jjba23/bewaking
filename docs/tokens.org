@@ -230,10 +230,11 @@ encapsulates to an X25519 + ML-KEM-768 public key, mixes the two shared secrets
 with HKDF-SHA256, and then runs the same inner CBC, garble and outer GCM
 pipeline. The token payload and the permission checks do not change.
 
-BWK5 is a design draft. The hybrid material is about 2.3 KB of hexadecimal per
-token, so a 512-byte payload is already borderline for a 4 KiB cookie; larger
-payloads do not fit. The plan keeps BWK5-SYM (the existing symmetric path) for
-cookies and uses BWK5-HYB for sealed files, objects and server-side state. See
+BWK5 is a design draft. Its envelope body is unpadded Base64url rather than
+hexadecimal, so the hybrid material costs about 1.6 KB per token instead of
+2.4 KB: a 1 KiB payload still fits a 4 KiB cookie, and anything larger belongs
+in a sealed file, an object or server-side state. The plan keeps BWK5-SYM (the
+existing symmetric path) for cookies that must stay small. See
 [[file:bwk5.org][BWK5: hybrid post-quantum envelopes]].
 
 ---------------------

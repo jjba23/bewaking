@@ -18,7 +18,7 @@ The guide is split by topic; each document links onward where a topic continues.
 | [[file:wire.org][Wire format specification]] | The normative bytes: the sealed file, the envelope, both seals, the payload, and the vectors that pin them. |
 | [[file:bwk5.org][BWK5: post-quantum envelopes]] | The design draft for hybrid X25519 + ML-KEM-768 envelopes: key schedule, wire layout, size budget and implementation plan. |
 | [[file:cli.org][Command-line interface]] | Key generation, token, object and password commands, key sources, rotation options and exit codes. |
-| [[file:primitives.org][Cryptographic primitives]] | Base16/Base64, HMAC-SHA256, PBKDF2, Argon2id, AES-CBC/GCM, ML-KEM-768, X25519, HKDF-SHA256 and OpenSSL interoperability. |
+| [[file:primitives.org][Cryptographic primitives]] | Base16/Base64/Base64url, HMAC-SHA256, PBKDF2, Argon2id, AES-CBC/GCM, ML-KEM-768, X25519, HKDF-SHA256 and OpenSSL interoperability. |
 | [[file:passwords.org][Passwords]] | Strength scoring and generation, plus Argon2id PHC storage and verification. |
 | [[file:web.org][Web applications]] | Stateless sessions, protected routes, sealed state, rotation and revocation. |
 | [[file:security.org][Security model]] | The threat model, key handling, and what publishing the source gives an attacker. |

@@ -78,7 +78,10 @@ And the one thing this cannot do:
   valid data. Base16 is validated digit by digit, and Base64 is required to be
   the canonical form: a padded group whose unused bits are not zero is refused,
   so one value does not have two encodings that look different and decode the
-  same.
+  same. The ~base64url->bytes~ decoder, the one BWK5's envelope body will use,
+  is stricter still: it takes no padding, no whitespace and no =+= or =/=, so a
+  body has exactly one acceptable spelling, and a stored token cannot be
+  rewritten into a different string that decodes to the same bytes.
 - *Authenticity is checked explicitly, by one mechanism.* Every sealed value is
   a BWK3 envelope, and its authenticity comes from AES-256-GCM, whose tag covers
   the rotation metadata (=key-id=, =created-at=, =expires-at=) as associated
