@@ -11,13 +11,27 @@
 :CUSTOM_ID: status
 :END:
 
-This is a *design draft* for
-[[https://github.com/jjba23/bewaking/issues/1][issue #1]], not a description
-of released behaviour. The Phase 1 primitives, the three garbling stages and the
-=BWK5-HYB= envelope are implemented and covered by the suite; the =BWK5-SYM=
-suite, the token and object wiring and the key files are not. =BWK3= is still
-the only envelope format the token and object pipeline writes and reads, and
-[[file:wire.org][the wire format specification]] is still normative for it.
+This is a design document for
+[[https://github.com/jjba23/bewaking/issues/1][issue #1]], and most of it now
+ships.
+
+- Implemented and released: the Phase 1 primitives, the three garbling stages
+  and the =BWK5-HYB= envelope (1.2.0).
+- Implemented and on trunk: the recipient-key mode of the token and object API,
+  the text key files, =keygen --pq=, =key inspect= and the two recipient-key CLI
+  flags.
+- Independently implemented: a Python reader that opens the published vectors
+  without the Guile code, in
+  [[file:../resources/interop/README.org][resources/interop]].
+- Still open: =BWK5-SYM= and the one reader that dispatches on the version tag
+  (issue #6), and the external cryptographic review (issue #7). Until the
+  dispatch lands, the token and object pipeline writes BWK3 unless a recipient
+  key is given, and BWK3 data is read by the same pipeline it always was.
+
+The =BWK5-HYB= bytes are normative in
+[[file:wire.org::#bwk5][the wire format specification]] as of the
+[[file:../resources/interop/README.org][independent implementation]]; the
+=BWK5-SYM= bytes below are still a proposal.
 
 The document has two jobs:
 
@@ -384,13 +398,17 @@ overhead before the ciphertext is 1166 bytes, and the tag adds 16 more.
 
 - *fingerprint* is the first 16 bytes of SHA-256 over the 1216-byte recipient
   public key. It binds the key id to the key, and it lets the opener refuse a
-  key-ring entry that does not match the envelope before it decapsulates.
+  key-ring entry that does not match the envelope. The comparison runs after
+  decapsulation, deliberately: a key that does not match then costs the same
+  work as a wrong secret key, which is what keeps the refusal uniform.
   16 bytes gives a 128-bit accidental and targeted collision barrier.
 - *commitment* is the key commitment described in [[#key-schedule][Key schedule]]. It makes the
   envelope committing to one recipient key, which AES-GCM alone does not.
 - *nonce* is 12 fresh random bytes. The AEAD key is fresh for every
   encapsulation, so a repeated nonce would not repeat a key, but the nonce is
-  still drawn fresh and tested for uniqueness under a key. Never derive it from
+  still drawn fresh. There is no uniqueness test under a key, and none is
+  needed: =k_outer= is derived afresh from a fresh encapsulation for every
+  envelope, so a repeated nonce cannot repeat a key. Never derive it from
   the payload or the timestamp.
 - *ciphertext* is the AES-256-GCM ciphertext over the =g2=-garbled Base64
   inner seal. The GCM plaintext is ASCII, so the garble stays a string
@@ -400,7 +418,9 @@ overhead before the ciphertext is 1166 bytes, and the tag adds 16 more.
 ** The inner seal for HYB
 
 #+begin_src text
-payload    = g1(Base64(write(datum)))
+plaintext  = what the caller sealed (for a token or an object: Base64(write(datum)),
+             encoded by the layer above; for =bwk5-hyb-seal=: the string it was given)
+payload    = g1(plaintext)              one garble stage over the characters
 inner      = "BWK5i" || version(1) = 0x01 || iv(16)
              || AES-256-CBC(k_inner, iv, PKCS#7(payload))
 inner_text = g2(Base64(inner))
@@ -558,6 +578,41 @@ k_outer  = okm[48 .. 80)
 k_commit = HKDF-Expand(prk, "bewaking/BWK5/HYB/v1/commit" || transcript, 32)
 commitment = HMAC-SHA256(k_commit, transcript)[0 .. 16)
 #+end_src
+
+** What two implementations can disagree on
+
+These are the points where the prose was ambiguous enough that a reader written
+from this page alone got a different answer. They are now fixed here and pinned
+by [[file:../resources/interop/README.org][the independent implementation]].
+
+1. *The header is four fields, version first*: =BWK5.<key-id>.<created-at>.<expires-at>=,
+   with =-= for no expiry. The transcript is those bytes exactly as they appear
+   in the envelope, and a timestamp MUST be spelled canonically, with no =+= and
+   no leading zeros. The opener refuses any other spelling, so one envelope has
+   exactly one string form - which is what lets a deny-list or a single-use
+   table key on the envelope itself.
+2. *The garbles count characters, not bytes.* =g1=, =g2= and =g3= are defined
+   over =string-length=, =substring= and =string-reverse=, so a UTF-8 payload
+   moves whole characters and the stages stay length-preserving. A byte-wise
+   implementation opens the ASCII vectors and mangles the UTF-8 one.
+3. *The tag is the last 16 bytes of the body*, and the ciphertext is whatever
+   remains between the fixed prefix and those 16 bytes.
+4. *=iv_inner= is derived and stored*, and a reader MUST check that the stored
+   IV equals =okm[32 .. 48)=. Storing it makes a future inner version
+   self-describing; checking it costs one comparison and closes the gap where a
+   body could carry an IV the key schedule did not produce.
+5. *The commitment in the associated data is the one stored in the body.* It
+   equals the recomputed one once the commitment check has passed, so either
+   works - but the order is: recompute, compare in constant time, then use the
+   stored field.
+6. *The payload is UTF-8 text.* The envelope garbles the characters it is given;
+   a token or an object hands it =Base64(write(datum))=, which is what the layer
+   above encodes, not the envelope.
+7. *An ML-KEM-768 decapsulation key travels as the bare FIPS 203 2400-byte
+   =dk=.* In an OpenSSL container that is a =PrivateKeyInfo= whose =privateKey=
+   OCTET STRING holds those bytes; OpenSSL 3.5 also accepts a
+   =seed || dk= SEQUENCE but not the =dk= as the sole element, which is the
+   one mistake to check first when a second implementation cannot decapsulate.
 
 - HKDF is RFC 5869 with SHA-256. It is implemented on top of HMAC-SHA256, which
   the project already uses, so no new runtime dependency is needed. The
@@ -1150,9 +1205,12 @@ both is Phase 4.
   arguments and logs: the key id, fingerprint and sizes are printed, the secret
   never is, and both halves travel through files.
 
-Acceptance: a CLI round-trip with a recipient key; a key-id/fingerprint
-mismatch is refused; no secret appears in =ps=, shell history or an error
-message.
+Acceptance: a CLI round-trip with a recipient key; a key pair that does not
+match the envelope is refused with the same message as a wrong key; no secret
+appears in =ps=, shell history or an error message. The key id is a label and is
+not compared with the key file's: the fingerprint inside the authenticated body
+is what binds a key to an envelope, and treating the label as a second check
+would only invent a refusal an attacker can probe.
 
 ** Phase 4: BWK5-SYM and migration (issue #6)
 
@@ -1171,12 +1229,18 @@ BWK5; migration reports every success and every failure; no silent fallback.
 
 ** Phase 5: docs, vectors, review, release (issue #7)
 
-- [ ] Move the normative parts of this document into [[file:wire.org][Wire format
-  specification]] and add =resources/vectors/bwk5-vectors.json=.
+- [X] Move the normative =BWK5-HYB= parts of this document into
+  [[file:wire.org][Wire format specification]]. The vectors are
+  =resources/vectors/bwk5-hyb-vectors.json=; the file was not renamed a second
+  time, because it holds the HYB envelope and says so.
 - [ ] Update README, the documentation index, security, tokens, sealing,
   primitives, CLI, installation and VISION.
-- [ ] Write a second implementation (Python with OpenSSL 3.5, or Rust) that
-  opens the vectors without reading the Guile source. Publish the result.
+- [X] Write a second implementation that opens the vectors without reading the
+  Guile source: [[file:../resources/interop/bwk5_open.py][resources/interop/bwk5_open.py]],
+  Python with OpenSSL 3.5 for ML-KEM and libcrypto for AES, self-checked against
+  RFC 7748 and RFC 5869 and reporting its own refusals. It opened all three
+  envelopes. What it does and does not prove is in
+  [[file:../resources/interop/README.org][its README]].
 - [ ] External cryptographic review. Fix every finding that is not explicitly
   accepted with a written reason.
 - [ ] Release =2.0.0=; keep 1.x security fixes for BWK3 for the stated window.

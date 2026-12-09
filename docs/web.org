@@ -106,7 +106,7 @@ of JavaScript, and =#:path "/"= makes it apply to the whole site. The cookie's
 lifetime should match =#:token-validity-seconds=: a cookie that outlives its
 token only annoys users with "half-logged-in" states.
 
-The planned BWK5-HYB envelope carries about 1.6 KB of KEM material in
+A BWK5-HYB envelope carries about 1.6 KB of KEM material in
 Base64url, so a 1 KiB payload still fits inside a 4 KiB cookie; the same token
 in hexadecimal would spend 2.4 KB before the payload and run out of room at a
 512-byte one. Small hybrid cookies are therefore usable, and anything larger

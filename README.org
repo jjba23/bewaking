@@ -48,10 +48,41 @@ https://jointhefreeworld.org/api-docs/bewaking/index.html
 
 BWK3 is built from symmetric primitives, and AES-256 is not broken by Shor's
 algorithm. The post-quantum gap appears when a sender needs a recipient's
-public key, because that is a public-key operation. BWK5 is the planned
-envelope for that world: a hybrid X25519 + ML-KEM-768 secret, HKDF-SHA256, and
-the same AES-256-CBC, three garbling stages, AES-256-GCM and unpadded Base64url
-pipeline.
+public key, because that is a public-key operation. *BWK5-HYB closes it*, and it
+ships: seal a token or an object to a hybrid X25519 + ML-KEM-768 public key,
+with no shared secret to distribute first.
+
+#+begin_src shell
+./bin/bewaking keygen --pq --out ./recipient.key --public-out ./recipient.pub
+./bin/bewaking token generate --owner-id 42 \
+  --recipient-public-key-file ./recipient.pub
+#+end_src
+
+Why it is built the way it is:
+
+- *Hybrid, not lattice-only.* The envelope needs both halves broken, so a new
+  classical attack on ML-KEM and a quantum attack on X25519 each leave the other
+  standing. The two secrets are mixed with HKDF-SHA256, never concatenated into
+  a key.
+- *The whole envelope is authenticated, header included.* The transcript covers
+  the version, the key id, both timestamps, the key fingerprint and both KEM
+  shares, so a body moved under another header, another recipient or another key
+  id derives different keys and fails.
+- *Committed to one key.* A 16-byte HMAC commitment is checked in constant time
+  before the cipher runs, because AES-GCM alone is not key-committing.
+- *One refusal, and no plaintext early.* A wrong key, a mismatched key pair, a
+  bad commitment and altered data all give the same message; nothing is
+  decrypted before the outer tag verifies, and expiry is the only answer that
+  differs, because it is only reachable by someone who could already open the
+  envelope.
+- *Two implementations agree.* A Python reader written from the specification,
+  sharing no code with this one, opens the published vectors and checks the
+  fingerprint, the commitment and the associated data:
+  [[file:resources/interop/README.org][resources/interop]].
+- *Pinned, not promised.* Published vectors, round-trips from an empty payload to
+  1 MiB, a flipped bit refused in every region of the body and every header
+  field, and measured cost: under a millisecond to seal or open on an ordinary
+  laptop, about three to generate a key pair.
 
 #+begin_src text
 shared secret = ML-KEM-768 shared secret || X25519 shared secret   (64 bytes)

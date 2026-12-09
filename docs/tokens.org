@@ -219,22 +219,43 @@ verifying the GCM tag (which covers the header as associated data) and
 decrypting, and any version tag other than =BWK3= stops the flow at the version
 check.
 
-* Post-quantum tokens (planned)
+* Post-quantum tokens
 :PROPERTIES:
 :CUSTOM_ID: post-quantum-tokens
 :END:
 
 The BWK3 token pipeline is symmetric, so Shor's algorithm does not break it.
-The planned BWK5 format adds a recipient public key mode: the sender
-encapsulates to an X25519 + ML-KEM-768 public key, mixes the two shared secrets
-with HKDF-SHA256, and then runs the same inner CBC, garble and outer GCM
-pipeline. The token payload and the permission checks do not change.
+What a quantum computer does break is the exchange of the two keys, which happens
+outside bewaking. =BWK5-HYB= removes that step: the sender encapsulates to the
+recipient's X25519 + ML-KEM-768 public key, mixes the two shared secrets with
+HKDF-SHA256, and runs the same inner CBC, garble and outer GCM pipeline. The
+token payload and the permission checks do not change.
 
-BWK5 is a design draft. Its envelope body is unpadded Base64url rather than
-hexadecimal, so the hybrid material costs about 1.6 KB per token instead of
-2.4 KB: a 1 KiB payload still fits a 4 KiB cookie, and anything larger belongs
-in a sealed file, an object or server-side state. The plan keeps BWK5-SYM (the
-existing symmetric path) for cookies that must stay small. See
+#+begin_src scheme
+;; A recipient key pair, then a token sealed to its public half.
+(define-values (public-key secret-key) (bwk5-hybrid-keypair))
+
+(define token (generate-token #:recipient-public-key public-key
+                              #:get-owner-details get-owner-details))
+
+(decrypt-token #:token token
+               #:recipient-public-key public-key
+               #:recipient-secret-key secret-key)
+#+end_src
+
+Or from the shell:
+
+#+begin_src shell
+./bin/bewaking keygen --pq --out ./recipient.key --public-out ./recipient.pub
+./bin/bewaking token generate --owner-id 42 \
+  --recipient-public-key-file ./recipient.pub
+#+end_src
+
+The envelope body is unpadded Base64url rather than hexadecimal, so the hybrid
+material costs about 1.6 KB per token instead of 2.4 KB: a 1 KiB payload still
+fits a 4 KiB cookie, and anything larger belongs in a sealed file, an object or
+server-side state. Tokens sealed with the two symmetric keys stay =BWK3= and stay
+compact, which is what a cookie that must stay small should use. See
 [[file:bwk5.org][BWK5: hybrid post-quantum envelopes]].
 
 ---------------------

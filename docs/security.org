@@ -149,11 +149,40 @@ outside bewaking. That is an honest limit, not a reason to do nothing:
 "harvest now, decrypt later" means a recorded public-key exchange can be broken
 years after it was captured.
 
-BWK5 is the planned answer: a recipient public key, and a shared secret that is
-=ML-KEM-768 || X25519= mixed by HKDF-SHA256. The hybrid holds if either half
-holds. ML-KEM-768 is the lattice-based, FIPS 203 parameter set; X25519 is the
-classical half. The full design is in
-[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]].
+BWK5-HYB is the answer, and it ships: a recipient public key, and a shared
+secret that is =ML-KEM-768 || X25519= mixed by HKDF-SHA256. The hybrid holds if
+either half holds, so a new classical break of ML-KEM and a quantum break of
+X25519 each leave the other standing. ML-KEM-768 is the lattice-based, FIPS 203
+parameter set; X25519 is the classical half. The full design, and the measured
+cost, are in [[file:bwk5.org][BWK5: hybrid post-quantum envelopes]].
+
+The envelope is built so that the parts that are easy to get wrong are the parts
+that are pinned:
+
+- *The key schedule is one KDF over everything.* The concatenated secret is fed
+  to HKDF-SHA256 with a labelled salt over both KEM shares, and the expansion is
+  bound to a transcript of the version, key id, both timestamps, the recipient
+  key fingerprint and both KEM shares. Move a body under another header, another
+  key or another recipient and the keys differ, so the tag fails.
+- *The commitment closes the one gap GCM leaves.* AES-GCM is not
+  key-committing; a 16-byte HMAC over the same transcript is compared in
+  constant time before the cipher runs, so an envelope commits to exactly one
+  recipient key.
+- *The opener answers once.* A wrong secret key, a key pair that does not match
+  the body, a bad commitment and altered data all produce the same message, and
+  no plaintext exists before the outer tag verifies. Expiry is the only answer
+  that differs, because reaching it already required opening the envelope.
+- *Two implementations read the same bytes.* A Python reader written from the
+  specification, sharing no code with this one, opens the published vectors and
+  checks the fingerprint, the commitment and the associated data:
+  [[file:../resources/interop/README.org][resources/interop]]. That shows the
+  format is specified well enough to be followed; it is not a substitute for the
+  external review, which is still outstanding.
+
+What BWK5 does not do: it is not audited yet, it does not authenticate the
+sender, it is not forward-secret against a stolen recipient key, and it does not
+make a weak passphrase strong. Those are properties of the design, not gaps
+in it.
 
 What BWK5 does not change:
 
@@ -169,10 +198,13 @@ What BWK5 does not change:
 - A weak passphrase is still weak. Argon2id makes guessing expensive; it does
   not add entropy.
 
-Until BWK5 ships, add "post-quantum" to your migration plan, not to the
-properties of a BWK3 token. A captured BWK3 token is protected by AES-256 and
-by the secrecy of its keys; a future quantum computer does not read it without
-one of those keys.
+A BWK3 token is protected by AES-256 and by the secrecy of its keys; a future
+quantum computer does not read it without one of those keys. What BWK5 changes is
+the public-key step around it: a token sealed to a recipient public key cannot be
+decrypted from the recording alone, even years later, unless ML-KEM-768 falls
+too. For a deployment that wants that property today, seal to a recipient key;
+for one that has not migrated, "post-quantum" belongs in the migration plan
+rather than in the properties of a BWK3 token.
 
 ----------------
 
