@@ -29,4 +29,39 @@ operations, because OpenSSL 3.5 does not expose a standalone
 concatenated ML-KEM first, as RFC 10024 specifies.  OpenSSL is a test oracle,
 not a runtime dependency.
 
-The file is MIT licensed.  The values are test data, not secrets.
+* BWK5-HYB envelope vectors
+:PROPERTIES:
+:CUSTOM_ID: bwk5-hyb-envelope-vectors
+:END:
+
+=bwk5-hyb-vectors.json= holds the envelope itself: one fixed recipient key pair
+and three envelopes sealed to it, each with the plaintext it must give back and
+the commitment its raw body must carry.  A reader who has implemented
+[[file:../../docs/bwk5.org][the design]] can open them with the recorded secret
+key and compare, without reproducing anything random.
+
+| Field       | Meaning                                                                                          |
+|-------------+--------------------------------------------------------------------------------------------------|
+| =key=       | the 1216-byte public key, the 2432-byte secret key, its fingerprint, and the =pq-= key id derived from it |
+| =envelopes= | the envelope string, its plaintext, its recorded stamps, and =commitmentHex=: bytes 1138 to 1154 of the raw body |
+
+The envelopes were sealed by =(bewaking bwk5)= 1.2.0, and the suite opens them
+through the public API.  The seal path cannot be reproduced deterministically:
+ML-KEM encapsulation and X25519 draw their own randomness, so the file records
+envelopes rather than a recipe.  That also means these vectors pin the open path
+only, and that they were produced by the implementation they test; the
+independent check is the second implementation in Phase 5 of the design, not
+this file.  A change to the body layout, the key schedule or the associated data
+becomes a failure here first.
+
+The file is written by =generate-bwk5-hyb-vectors.scm=, which prints a fresh key
+pair and three fresh envelopes and refuses to print one that does not open:
+
+#+begin_src shell
+guix shell -m manifest.scm -- guile -L ./src \
+  resources/vectors/generate-bwk5-hyb-vectors.scm \
+  > resources/vectors/bwk5-hyb-vectors.json
+#+end_src
+
+The file is MIT licensed.  The secret key is test data, not a secret: it exists
+to open these three envelopes and nothing else.

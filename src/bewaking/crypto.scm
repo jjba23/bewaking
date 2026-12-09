@@ -13,13 +13,24 @@
   #:use-module (gcrypt random)
   #:export (bytes->base16
             bytes->base64
+            bytes->base64url
             base64->bytes
+            base64url->bytes
             base16-encode
             base16-decode
             base64-encode
             base64-decode
+            string-garble
+            string-ungarble
+            string-garble-2
+            string-ungarble-2
+            string-garble-3
+            string-ungarble-3
+            bytes-concatenate
+            bytevector-slice
             hmac-sha256-hex
             hmac-sha256-bytes
+            sha256-bytes
             hkdf-sha256
             hkdf-sha256-extract
             hkdf-sha256-expand
@@ -37,10 +48,18 @@
             kdf-decrypt
             gcm-encrypt
             gcm-decrypt
+            pkcs7-pad
+            pkcs7-unpad
+            aes-256-cbc-encrypt
+            aes-256-cbc-decrypt
+            aes-256-gcm-encrypt
+            aes-256-gcm-decrypt
             openssl-encrypt
             openssl-decrypt
             gcm-salt-length
             gcm-nonce-length
+            gcm-tag-length
+            iv-length
             kdf-salt-length
             default-argon2id-memory-kib
             default-argon2id-iterations
@@ -442,36 +461,67 @@
    number of digits or contains a non-hexadecimal character."
   (utf8->string (base16->bytes value)))
 
-;; ====== Base64 ======
+;; ====== Base64 and Base64url ======
+;;
+;; The two encodings differ in their alphabet and in their padding, and in
+;; nothing else: both take three bytes into four six-bit groups. `bytes->base64'
+;; writes the standard alphabet with `+' and `/', padded with `=' to a multiple
+;; of four characters, because that is what `openssl enc -a' and RFC 4648
+;; Section 4 produce. `bytes->base64url' writes the URL-safe alphabet of
+;; Section 5, `-' and `_' in their place, with no padding.
+;;
+;; BWK5's envelope body uses Base64url: four characters per three bytes is two
+;; thirds of the Base16 size, and every character is an RFC 3986 unreserved
+;; character and a cookie-octet, so a body never needs escaping. See
+;; docs/bwk5.org, Body encoding.
 
 (define base64-alphabet
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
 
-(define base64-values
+(define base64url-alphabet
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+
+(define (alphabet-values alphabet)
+  "Return a 256-element vector mapping the character codes of @var{alphabet} to
+   their six-bit values, and every other character code to #f."
   (let ((table (make-vector 256 #f)))
-    (do ((i 0 (+ i 1))) ((= i 64) table)
-      (vector-set! table (char->integer (string-ref base64-alphabet i)) i))))
+    (do ((i 0 (+ i 1))) ((= i (string-length alphabet)) table)
+      (vector-set! table (char->integer (string-ref alphabet i)) i))))
 
-(define base64-characters
-  ;; The Base64 alphabet as a vector of characters, so encoding is a
-  ;; `vector-ref' rather than a `string-ref' into a literal string per byte.
-  (let ((table (make-vector 64 #\A)))
-    (do ((i 0 (+ i 1))) ((= i 64) table)
-      (vector-set! table i (string-ref base64-alphabet i)))))
+(define (alphabet-characters alphabet)
+  "Return @var{alphabet} as a vector of characters, so encoding is a
+   `vector-ref' rather than a `string-ref' into a literal string per byte."
+  (let ((table (make-vector (string-length alphabet) #\A)))
+    (do ((i 0 (+ i 1))) ((= i (string-length alphabet)) table)
+      (vector-set! table i (string-ref alphabet i)))))
 
-(define (bytes->base64 bytes)
-  "Return the standard, padded, single-line Base64 encoding of @var{bytes}."
+(define base64-values (alphabet-values base64-alphabet))
+
+(define base64-characters (alphabet-characters base64-alphabet))
+
+(define base64url-values (alphabet-values base64url-alphabet))
+
+(define base64url-characters (alphabet-characters base64url-alphabet))
+
+(define (bytes->six-bit-text bytes characters padding?)
+  "Return @var{bytes} encoded four characters per three bytes, each drawn from
+   the character vector @var{characters}. When @var{padding?} is true the last
+   group is filled up to four characters with `='; when it is false that group
+   is written as the two or three characters it needs."
   (let* ((length (bytevector-length bytes))
          (full (quotient length 3))
          (rest (modulo length 3))
-         (out (make-string (* 4 (+ full (if (zero? rest) 0 1))) #\=)))
+         (tail (case rest ((0) 0) ((1) 2) (else 3)))
+         (out (make-string (+ (* 4 full)
+                              (if padding? (if (zero? rest) 0 4) tail))
+                           #\=)))
     (do ((i 0 (+ i 1))) ((= i full))
       (let ((triple (+ (* 65536 (bytevector-u8-ref bytes (* 3 i)))
                        (* 256 (bytevector-u8-ref bytes (+ (* 3 i) 1)))
                        (bytevector-u8-ref bytes (+ (* 3 i) 2)))))
         (do ((j 0 (+ j 1))) ((= j 4))
           (string-set! out (+ (* 4 i) j)
-                       (vector-ref base64-characters
+                       (vector-ref characters
                                    (logand (ash triple (- (* 6 (- 3 j))))
                                            63))))))
     (unless (zero? rest)
@@ -480,16 +530,25 @@
              (b (if (= rest 2) (bytevector-u8-ref bytes (+ (* 3 full) 1)) 0))
              (triple (+ (* 65536 a) (* 256 b))))
         (string-set! out base
-                     (vector-ref base64-characters
+                     (vector-ref characters
                                  (logand (ash triple -18) 63)))
         (string-set! out (+ base 1)
-                     (vector-ref base64-characters
+                     (vector-ref characters
                                  (logand (ash triple -12) 63)))
         (when (= rest 2)
           (string-set! out (+ base 2)
-                       (vector-ref base64-characters
+                       (vector-ref characters
                                    (logand (ash triple -6) 63))))))
     out))
+
+(define (bytes->base64 bytes)
+  "Return the standard, padded, single-line Base64 encoding of @var{bytes}."
+  (bytes->six-bit-text bytes base64-characters #t))
+
+(define (bytes->base64url bytes)
+  "Return the unpadded Base64url encoding of @var{bytes}: RFC 4648, Section 5's
+   alphabet, which is Base64's with `-' and `_' in place of `+' and `/'."
+  (bytes->six-bit-text bytes base64url-characters #f))
 
 (define (base64->bytes value)
   "Decode the Base64 string @var{value} into a bytevector. Whitespace is
@@ -573,6 +632,232 @@
   "Decode the Base64 string @var{value} into a string. Whitespace is ignored
    and anything that is not Base64 raises an error."
   (utf8->string (base64->bytes value)))
+
+;; ====== Base64url ======
+;;
+;; The decoder below is deliberately not `base64->bytes' with flags. The
+;; tolerant decoder exists because an OpenSSL blob is pasted by hand: it may
+;; arrive wrapped across lines and padded. The envelope body is written by this
+;; library and by nobody else, so exactly one spelling of a byte string may
+;; decode. A padded body, a `+' or a `/', an embedded space and a trailing
+;; character whose unused bits are not zero are all errors, which is what makes
+;; a comparison of two envelopes - and the published vectors - mean something.
+
+(define (base64url-value value index)
+  "Return the six-bit value of the character of @var{value} at @var{index}, or
+   raise an error when that character is not in the Base64url alphabet."
+  (let ((code (char->integer (string-ref value index))))
+    (or (and (< code 256) (vector-ref base64url-values code))
+        (error "bewaking: malformed base64url input."))))
+
+(define (base64url->bytes value)
+  "Decode the unpadded Base64url string @var{value} into a bytevector.
+
+   Only the canonical spelling is accepted: every character must be one of
+   =A= to =Z=, =a= to =z=, =0= to =9=, =-= and =_=, there is no padding and no
+   whitespace, the length must not be 1 modulo 4, and the bits a trailing
+   character leaves unused must be zero. Anything else raises an error."
+  (unless (string? value)
+    (error "bewaking: base64url->bytes expects a string."))
+  (let ((length (string-length value)))
+    (when (= 1 (modulo length 4))
+      (error
+       "bewaking: malformed base64url input (a length of 1 modulo 4)."))
+    (let* ((groups (quotient length 4))
+           (tail (modulo length 4))
+           (bytes (make-bytevector (+ (* 3 groups)
+                                      (case tail ((0) 0) ((2) 1) (else 2)))
+                                   0)))
+      (do ((group 0 (+ group 1))) ((= group groups))
+        (let ((triple (+ (* 262144 (base64url-value value (* 4 group)))
+                         (* 4096 (base64url-value value (+ (* 4 group) 1)))
+                         (* 64 (base64url-value value (+ (* 4 group) 2)))
+                         (base64url-value value (+ (* 4 group) 3)))))
+          (bytevector-u8-set! bytes (* 3 group) (logand (ash triple -16) 255))
+          (bytevector-u8-set! bytes (+ (* 3 group) 1)
+                              (logand (ash triple -8) 255))
+          (bytevector-u8-set! bytes (+ (* 3 group) 2) (logand triple 255))))
+      (when (= tail 3)
+        (let* ((base (* 3 groups))
+               (last (base64url-value value (+ (* 4 groups) 2)))
+               (triple (+ (* 262144 (base64url-value value (* 4 groups)))
+                          (* 4096 (base64url-value value (+ (* 4 groups) 1)))
+                          (* 64 last))))
+          ;; Two output bytes use 16 of the 18 bits three symbols carry; the
+          ;; two low bits of the last symbol have nowhere to go.
+          (unless (zero? (logand last 3))
+            (error
+             "bewaking: malformed base64url input (non-zero trailing bits)."))
+          (bytevector-u8-set! bytes base (logand (ash triple -16) 255))
+          (bytevector-u8-set! bytes (+ base 1) (logand (ash triple -8) 255))))
+      (when (= tail 2)
+        (let* ((base (* 3 groups))
+               (last (base64url-value value (+ (* 4 groups) 1)))
+               (triple (+ (* 262144 (base64url-value value (* 4 groups)))
+                          (* 4096 last))))
+          ;; One output byte uses 12 of the 18 bits; the second symbol's four
+          ;; low bits must be zero for the encoding to be the canonical one.
+          (unless (zero? (logand last 15))
+            (error
+             "bewaking: malformed base64url input (non-zero trailing bits)."))
+          (bytevector-u8-set! bytes base (logand (ash triple -16) 255))))
+      bytes)))
+
+;; ====== Garbling ======
+;;
+;; Three reversible permutations the envelope pipeline composes: g1 on the
+;; payload, g2 on the inner Base64 seal and g3 on the envelope body. They
+;; preserve length and characters, so a stage changes how a string looks without
+;; changing what fits in a cookie, a URL or a dot-separated field. They are
+;; obfuscation and nothing more: the permutations are public, they add no key,
+;; and the cipher is the security boundary.
+;;
+;; They live here, beside the encodings, because both envelope versions compose
+;; them and neither may depend on the other.
+
+(define (string-garble s)
+  "Garbles a string by splitting it into two halves, reversing each half,
+   and then concatenating the reversed second half with the reversed first half.
+   If the string has an odd length, the first half will be shorter by one character.
+
+   #:args
+     s: The input string to garble.
+
+   #:return
+     A new string that is the garbled version of the input string.
+
+   Example:
+   (string-garble \"abcdefg\") ; Returns \"gfedcba\"
+   (string-garble \"hello world\")   ; Returns \"dlrow olleh\""
+  (let* ((len (string-length s))
+         (mid-point (floor (/ len 2)))
+         (first-half-original (substring s 0 mid-point))
+         (second-half-original (substring s mid-point len))
+         (first-half-reversed (string-reverse first-half-original))
+         (second-half-reversed (string-reverse second-half-original)))
+    (string-append second-half-reversed first-half-reversed)))
+
+(define (string-ungarble s)
+  "Ungarbeles a string that was previously garbled by the `string-garble` function.
+   It reconstructs the original string by reversing the process of `string-garble`.
+
+   Args:
+     s: The garbled string to ungarble.
+
+   Returns:
+     The original string before it was garbled.
+
+   Example:
+   (string-ungarble \"gfedcba\") ; Returns \"abcdefg\"
+   (string-ungarble \"dlrow olleh\")   ; Returns \"hello world\""
+  (let* ((len (string-length s))
+         (len-original-first-half (floor (/ len 2)))
+         (len-original-second-half (- len len-original-first-half))
+         (reversed-original-second-half (substring s 0
+                                                   len-original-second-half))
+         (reversed-original-first-half (substring s len-original-second-half
+                                                  len))
+         (original-second-half (string-reverse reversed-original-second-half))
+         (original-first-half (string-reverse reversed-original-first-half)))
+    (string-append original-first-half original-second-half)))
+
+(define (string-garble-2 s)
+  "Garbles a string in three parts: it reverses the third, first and second
+   parts and concatenates them in that order. This is obfuscation, not
+   encryption; it preserves length.
+
+   #:args
+     s: The input string to garble.
+
+   #:return
+     A new string with the three parts reversed and reordered."
+  (let* ((n (string-length s))
+         (n1 (quotient n 3))
+         (n2 (quotient (- n n1) 2))
+         (p1 (substring s 0 n1))
+         (p2 (substring s n1 (+ n1 n2)))
+         (p3 (substring s (+ n1 n2) n)))
+    (string-append (string-reverse p3)
+                   (string-reverse p1)
+                   (string-reverse p2))))
+
+(define (string-ungarble-2 s)
+  "Reverses `string-garble-2`, restoring the three parts to their original
+   order."
+  (let* ((n (string-length s))
+         (n1 (quotient n 3))
+         (n2 (quotient (- n n1) 2))
+         (n3 (- n n1 n2))
+         (q1 (substring s 0 n3))
+         (q2 (substring s n3 (+ n3 n1)))
+         (q3 (substring s (+ n3 n1) n)))
+    (string-append (string-reverse q2)
+                   (string-reverse q3)
+                   (string-reverse q1))))
+
+(define (string-garble-3 s)
+  "Garbles a string in four parts: it reverses the fourth, second, first and
+   third parts and concatenates them in that order. This is obfuscation, not
+   encryption; it preserves length.
+
+   #:args
+     s: The input string to garble.
+
+   #:return
+     A new string with the four parts reversed and reordered."
+  (let* ((n (string-length s))
+         (n1 (quotient n 4))
+         (n2 (quotient (- n n1) 3))
+         (n3 (quotient (- n n1 n2) 2))
+         (p1 (substring s 0 n1))
+         (p2 (substring s n1 (+ n1 n2)))
+         (p3 (substring s (+ n1 n2) (+ n1 n2 n3)))
+         (p4 (substring s (+ n1 n2 n3) n)))
+    (string-append (string-reverse p4)
+                   (string-reverse p2)
+                   (string-reverse p1)
+                   (string-reverse p3))))
+
+(define (string-ungarble-3 s)
+  "Reverses `string-garble-3`, restoring the four parts to their original
+   order."
+  (let* ((n (string-length s))
+         (n1 (quotient n 4))
+         (n2 (quotient (- n n1) 3))
+         (n3 (quotient (- n n1 n2) 2))
+         (n4 (- n n1 n2 n3))
+         (q1 (substring s 0 n4))
+         (q2 (substring s n4 (+ n4 n2)))
+         (q3 (substring s (+ n4 n2) (+ n4 n2 n1)))
+         (q4 (substring s (+ n4 n2 n1) n)))
+    (string-append (string-reverse q3)
+                   (string-reverse q2)
+                   (string-reverse q4)
+                   (string-reverse q1))))
+
+;; ====== SHA-256 ======
+;;
+;; libgcrypt's one-shot digest, bound the same way as the ciphers above. A bare
+;; digest has no Scheme binding in the guile-gcrypt versions this project can
+;; rely on, and BWK5 needs it twice: for the recipient key fingerprint, and for
+;; the HKDF salt that mixes the two KEM ciphertexts.
+
+(define sha256-length 32)
+
+(define gcry-md-hash-buffer
+  (libgcrypt-procedure void "gcry_md_hash_buffer"
+                       (list int '* '* size_t)))
+
+(define (sha256-bytes bytes)
+  "Return the 32-byte SHA-256 digest of the bytevector @var{bytes}."
+  (unless (bytevector? bytes)
+    (error "bewaking: sha256-bytes expects a bytevector."))
+  (let ((digest (make-bytevector sha256-length 0)))
+    (gcry-md-hash-buffer gcry-md-sha256
+                         (bytevector->pointer digest)
+                         (bytevector->pointer bytes)
+                         (bytevector-length bytes))
+    digest))
 
 ;; ====== HMAC-SHA256 ======
 
@@ -952,7 +1237,7 @@
 
 ;; ====== HKDF-SHA256 ======
 
-(define sha256-length 32)
+;; `sha256-length' is defined once, above, in the SHA-256 section.
 (define hkdf-max-length (* 255 sha256-length))
 
 (define (hkdf-sha256-extract salt ikm)

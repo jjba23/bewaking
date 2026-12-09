@@ -231,6 +231,150 @@
                (assert-error (lambda () (base64-decode "Zg="))
                              #:name "an impossible amount of padding raises"))))
 
+;; Base64url is the envelope body encoding BWK5 uses (RFC 4648, Section 5):
+;; Base64's characters with =+= and =/= replaced by =-= and =_=, and no
+;; padding. The expected values below are RFC 4648's own test vectors with the
+;; padding dropped, plus the two byte strings that make the alphabet difference
+;; visible: the encoder MUST write =-= and =_= where standard Base64 writes =+=
+;; and =/=, and the decoder MUST refuse the standard characters, so one byte
+;; string has exactly one envelope spelling.
+(define (bytevector-pattern length)
+  "A bytevector of @var{length} bytes that is not a repetition of one value, so
+   an encoder that mixed up two positions would still be caught."
+  (let ((bytes (make-bytevector length 0)))
+    (do ((i 0 (+ i 1))) ((= i length) bytes)
+      (bytevector-u8-set! bytes i (modulo (* i 37) 256)))))
+
+(define (first-forbidden-character encoded)
+  "The first character of @var{encoded} that is outside Base64url's alphabet,
+   or #f when every character is in it. =+=, =/= and the padding character are
+   all outside it."
+  (string-any (lambda (character)
+                (not (memv character
+                           (string->list
+                            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"))))
+              encoded))
+
+(define base64url-suite
+  (suite "Base64url encoding"
+         (test "RFC 4648 test vectors, unpadded"
+               (assert-equal #:expect ""
+                             #:got (bytes->base64url (string->utf8 ""))
+                             #:name "empty")
+               (assert-equal #:expect "Zg"
+                             #:got (bytes->base64url (string->utf8 "f"))
+                             #:name "one byte of input, two characters, no padding")
+               (assert-equal #:expect "Zm8"
+                             #:got (bytes->base64url (string->utf8 "fo"))
+                             #:name "two bytes of input")
+               (assert-equal #:expect "Zm9v"
+                             #:got (bytes->base64url (string->utf8 "foo"))
+                             #:name "three bytes of input")
+               (assert-equal #:expect "Zm9vYg"
+                             #:got (bytes->base64url (string->utf8 "foob"))
+                             #:name "four bytes of input")
+               (assert-equal #:expect "Zm9vYmE"
+                             #:got (bytes->base64url (string->utf8 "fooba"))
+                             #:name "five bytes of input")
+               (assert-equal #:expect "Zm9vYmFy"
+                             #:got (bytes->base64url (string->utf8 "foobar"))
+                             #:name "six bytes of input"))
+         (test "the alphabet is the URL-safe one"
+               (assert-equal #:expect "-_8"
+                             #:got (bytes->base64url (base16->bytes "fbff"))
+                             #:name "the bytes fb ff encode to -_8, not to +/8")
+               (assert-equal #:expect "----"
+                             #:got (bytes->base64url (base16->bytes "fbefbe"))
+                             #:name "the bytes fb ef be encode to ----, not to ++++")
+               (assert-equal #:expect "____"
+                             #:got (bytes->base64url (base16->bytes "ffffff"))
+                             #:name "the bytes ff ff ff encode to ____, not to ////")
+               (assert-false (first-forbidden-character
+                              (bytes->base64url
+                               (let ((all (make-bytevector 256 0)))
+                                 (do ((i 0 (+ i 1))) ((= i 256) all)
+                                   (bytevector-u8-set! all i i)))))
+                             #:name "every byte value encodes to an alphabet character"))
+         (test "the encoding is the inverse of the decoding"
+               (assert-equal #:expect (base16->bytes "fbff")
+                             #:got (base64url->bytes "-_8")
+                             #:name "a known string decodes to its raw bytes")
+               (assert-equal #:expect "hello world"
+                             #:got (utf8->string
+                                    (base64url->bytes
+                                     (bytes->base64url
+                                      (string->utf8 "hello world"))))
+                             #:name "encoding then decoding is lossless")
+               (do ((length 0 (+ length 1))) ((> length 96))
+                 (let ((bytes (bytevector-pattern length)))
+                   (assert-equal #:expect bytes
+                                 #:got (base64url->bytes
+                                        (bytes->base64url bytes))
+                                 #:name (format #f "~a bytes round-trip" length)))))
+         (test "the encoded length is the unpadded one"
+               (do ((length 0 (+ length 1))) ((> length 96))
+                 (let ((encoded (bytes->base64url (bytevector-pattern length))))
+                   (assert-equal
+                    #:expect (+ (* 4 (quotient length 3))
+                                (case (modulo length 3) ((0) 0) ((1) 2) (else 3)))
+                    #:got (string-length encoded)
+                    #:name (format #f "length ~a takes the unpadded size" length)))))
+         (test "only the canonical spelling decodes"
+               (assert-equal #:expect "f" #:got (utf8->string (base64url->bytes "Zg"))
+                             #:name "the canonical unpadded form decodes")
+               (assert-error (lambda () (base64url->bytes "Zg=="))
+                             #:name "padding raises")
+               (assert-error (lambda () (base64url->bytes "Zm8="))
+                             #:name "one padding character raises")
+               (assert-error (lambda () (base64url->bytes "+/+/"))
+                             #:name "the standard Base64 alphabet raises")
+               (assert-error (lambda () (base64url->bytes "Zg+"))
+                             #:name "a + in the tail raises")
+               (assert-error (lambda () (base64url->bytes "Zm9vY"))
+                             #:name "a length of 1 modulo 4 raises")
+               (assert-error (lambda () (base64url->bytes "Zh"))
+                             #:name "one byte with non-zero trailing bits raises")
+               (assert-error (lambda () (base64url->bytes "Zm9"))
+                             #:name "two bytes with non-zero trailing bits raise")
+               (assert-error (lambda () (base64url->bytes "Zm9v\n"))
+                             #:name "whitespace raises, unlike tolerant Base64")
+               (assert-error (lambda () (base64url->bytes " Zm9v"))
+                             #:name "leading whitespace raises")
+               (assert-error (lambda () (base64url->bytes "Zm9vYmFy*"))
+                             #:name "a character outside the alphabet raises")
+               (assert-error (lambda () (base64url->bytes 42))
+                             #:name "a non-string raises"))))
+
+;; SHA-256 is checked against FIPS 180-4's published examples, including the
+;; two-block message, which is the case a one-block implementation would fail.
+(define sha256-suite
+  (suite "SHA-256 (FIPS 180-4)"
+         (test "published digests"
+               (assert-equal
+                #:expect
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                #:got (bytes->base16 (sha256-bytes (string->utf8 "")))
+                #:name "the empty message")
+               (assert-equal
+                #:expect
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                #:got (bytes->base16 (sha256-bytes (string->utf8 "abc")))
+                #:name "\"abc\"")
+               (assert-equal
+                #:expect
+                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+                #:got (bytes->base16
+                       (sha256-bytes
+                        (string->utf8
+                         "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")))
+                #:name "the 56-byte message that fills two blocks")
+               (assert-equal #:expect 32
+                             #:got (bytevector-length
+                                    (sha256-bytes (make-bytevector 0 0)))
+                             #:name "the digest is 32 bytes")
+               (assert-error (lambda () (sha256-bytes "not a bytevector"))
+                             #:name "a string raises rather than being hashed"))))
+
 (define hmac-suite
   (suite "HMAC-SHA256 (RFC 4231)"
          (test "RFC 4231 test case 1"
@@ -1149,7 +1293,8 @@
                     #:name "HKDF-SHA256 can produce zero bytes"))))
 
 (define (spec)
-  (veritas-run base16-suite base64-suite hmac-suite pbkdf2-suite
+  (veritas-run base16-suite base64-suite base64url-suite sha256-suite
+               hmac-suite pbkdf2-suite
                argon2id-suite kdf-spec-suite sealed-payload-suite
                authenticated-payload-suite
                openssl-compatibility-suite
