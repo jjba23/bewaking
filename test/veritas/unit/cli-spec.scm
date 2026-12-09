@@ -850,8 +850,165 @@ exit 3\n")))
                (assert-true (cli-bounds-the-recorded-kdf-cost?)
                             #:name "--max-kdf-memory-kib refuses a file above the ceiling and opens it at the ceiling"))))
 
+;; ====== Recipient-key CLI ======
+;;
+;; keygen --pq, key inspect and the two recipient-key flags are the operator's
+;; way into BWK5-HYB. These tests go through the CLI rather than the library,
+;; because what an operator sees — the files, their modes, the refusals and
+;; their exit codes — is the part that can leak a key or confuse a script.
+;;
+;; Veritas shuffles tests, so no test may rely on another one having generated
+;; the pair first: each names its own files and makes what it needs.
+
+(define recipient-key-directory
+  (let ((directory (string-append (or (getenv "TMPDIR") "/tmp")
+                                  "/bewaking-cli-"
+                                  (number->string (getpid)))))
+    (unless (file-exists? directory)
+      (mkdir directory))
+    directory))
+
+(define (recipient-path name)
+  (string-append recipient-key-directory "/" name))
+
+(define (file-mode path)
+  (logand (stat:mode (stat path)) #o777))
+
+(define (file-lines path)
+  (string-split (string-trim-right (call-with-input-file path get-string-all))
+                #\newline))
+
+(define (make-recipient-key-pair! label)
+  "Generate a recipient key pair through the CLI into files named for
+   @var{label}, and return (secret path . public path)."
+  (let* ((key (recipient-path (string-append label ".key")))
+         (public (recipient-path (string-append label ".pub")))
+         (result (run-cli (list "keygen" "--pq" "--out" key
+                                "--public-out" public))))
+    (unless (eqv? 0 (cdr result))
+      (error "keygen --pq failed:" (car result)))
+    (cons key public)))
+
+(define (recipient-token label)
+  "Seal a token to the public half of the pair named @var{label}, and return
+   (the token . the pair)."
+  (let* ((pair (make-recipient-key-pair! label))
+         (token (string-trim-right
+                 (cli-out (run-cli (list "token" "generate" "--owner-id" "42"
+                                         "--recipient-public-key-file"
+                                         (cdr pair)))))))
+    (cons token pair)))
+
+(define recipient-cli-suite
+  (suite "Recipient-key CLI"
+         (test "keygen --pq writes a pair, with the secret only for its owner"
+               (let ((pair (make-recipient-key-pair! "modes")))
+                 (assert-equal #:expect #o600
+                               #:got (file-mode (car pair))
+                               #:name "the secret key file is 0600")
+                 (assert-equal #:expect #o644
+                               #:got (file-mode (cdr pair))
+                               #:name "the public key file is 0644")
+                 (assert-equal #:expect "bewaking-bwk5-key 1"
+                               #:got (car (file-lines (car pair)))
+                               #:name "the secret file names its format")
+                 (assert-equal #:expect "bewaking-bwk5-public 1"
+                               #:got (car (file-lines (cdr pair)))
+                               #:name "the public file names its own")))
+
+         (test "keygen --pq refuses to overwrite or to run without a path"
+               (let* ((pair (make-recipient-key-pair! "overwrite"))
+                      (again (run-cli (list "keygen" "--pq" "--out"
+                                            (car pair)))))
+                 (assert-equal #:expect 1 #:got (cdr again)
+                               #:name "an existing key file is not overwritten"))
+               (assert-equal #:expect 1
+                             #:got (cdr (run-cli (list "keygen" "--pq")))
+                             #:name "--pq without --out is refused")
+               (assert-equal #:expect 1
+                             #:got (cdr (run-cli
+                                         (list "keygen" "--public-out"
+                                               (recipient-path "x.pub"))))
+                             #:name "--public-out without --pq is refused"))
+
+         (test "key inspect reports the key and never the secret"
+               (let* ((pair (make-recipient-key-pair! "inspect"))
+                      (result (run-cli (list "key" "inspect" "--key"
+                                             (car pair))))
+                      (printed (car result)))
+                 (assert-equal #:expect 0 #:got (cdr result)
+                               #:name "inspection succeeds")
+                 (assert-true (and (string-contains printed "pq-") #t)
+                              #:name "the key id is printed")
+                 (assert-true (and (string-contains printed
+                                                    "ml-kem half: matches")
+                                   #t)
+                              #:name "the ML-KEM halves are cross-checked")
+                 (assert-false (string-contains
+                                printed
+                                (string-append "secret "
+                                               (substring (list-ref
+                                                           (file-lines
+                                                            (car pair))
+                                                           3)
+                                                          7)))
+                               #:name "the secret hex is never printed"))
+               (let* ((pair (make-recipient-key-pair! "inspect-public"))
+                      (result (run-cli (list "key" "inspect" "--key"
+                                             (cdr pair)))))
+                 (assert-equal #:expect 0 #:got (cdr result)
+                               #:name "a public key can be inspected too")
+                 (assert-true (and (string-contains (car result)
+                                                    "secret:      none")
+                                   #t)
+                              #:name "and is reported as having no secret")))
+
+         (test "a token sealed to a recipient key opens through the CLI"
+               (let* ((sealed (recipient-token "token"))
+                      (token (car sealed))
+                      (pair (cdr sealed))
+                      (opened (run-cli (list "token" "decrypt" "--token" token
+                                             "--recipient-key-file"
+                                             (car pair)))))
+                 (assert-true (string-prefix? "BWK5." token)
+                              #:name "the token is a BWK5 envelope")
+                 (assert-equal #:expect 0 #:got (cdr opened)
+                               #:name "and it opens with the pair")
+                 (assert-true (and (string-contains (car opened) "bewaking-token")
+                                   #t)
+                              #:name "the payload is the token alist")))
+
+         (test "the CLI refuses to mix the two key modes"
+               (let* ((sealed (recipient-token "mixing"))
+                      (token (car sealed))
+                      (pair (cdr sealed)))
+                 (assert-equal
+                  #:expect 1
+                  #:got (cdr (run-cli (list "token" "decrypt" "--token" token
+                                            "--recipient-key-file" (car pair)
+                                            "--encryption-key" encryption-key
+                                            "--signing-key" signing-key)))
+                  #:name "a recipient key with symmetric keys is refused")
+                 (assert-equal
+                  #:expect 1
+                  #:got (cdr (run-cli (list "token" "decrypt" "--token" token
+                                            "--recipient-key-file" (cdr pair))))
+                  #:name "a public key cannot open a token")
+                 (assert-equal
+                  #:expect 1
+                  #:got (cdr (run-cli (list "token" "generate" "--owner-id" "42"
+                                            "--recipient-public-key-file"
+                                            (cdr pair)
+                                            "--kdf" "argon2id")))
+                  #:name "--kdf is refused in recipient mode")
+                 (assert-equal
+                  #:expect 1
+                  #:got (cdr (run-cli (list "token" "generate" "--owner-id" "42"
+                                            "--recipient-key-file" (car pair))))
+                  #:name "the pair is not a sealing input")))))
+
 (define (spec)
   (veritas-run dispatch-suite token-suite object-suite password-suite
                rotation-metadata-suite format-policy-suite
                password-hashing-suite cli-surface-suite keygen-suite
-               sealed-file-cli-suite))
+               sealed-file-cli-suite recipient-cli-suite))

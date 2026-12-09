@@ -6,6 +6,7 @@
 (define-module (veritas unit bwk5-spec)
   #:use-module (veritas veritas)
   #:use-module (ice-9 format)
+  #:use-module (ice-9 string-fun)
   #:use-module (rnrs bytevectors)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-11)
@@ -429,5 +430,146 @@
                (assert-false (string-contains (sealed "hello") "hello")
                              #:name "the payload does not appear in the envelope"))))
 
+;; The key file is the transport for a recipient key pair: text, so it survives
+;; a copy-paste, a backup and a diff, and so a second implementation can read it
+;; with nothing but a hex decoder. These tests pin the shape docs/bwk5.org
+;; specifies and, just as importantly, that a file which is short, long, has a
+;; bad character or names an unknown version is refused whole rather than used
+;; in part.
+(define bwk5-key-file-suite
+  (suite "BWK5 key files"
+         (test "a key pair round-trips through the text form"
+               (let* ((text (bwk5-key-text #:public-key alice-public
+                                           #:secret-key alice-secret))
+                      (parsed (bwk5-parse-key-text text)))
+                 (assert-true (string-prefix? "bewaking-bwk5-key 1\n" text)
+                              #:name "the file names its format and version")
+                 (assert-equal #:expect "pq-"
+                               #:got (substring (assoc-ref parsed 'key-id) 0 3)
+                               #:name "the key id defaults to the fingerprint form")
+                 (assert-equal #:expect alice-public
+                               #:got (assoc-ref parsed 'public-key)
+                               #:name "the public half survives")
+                 (assert-equal #:expect alice-secret
+                               #:got (assoc-ref parsed 'secret-key)
+                               #:name "the secret half survives")
+                 (assert-equal #:expect (bwk5-fingerprint alice-public)
+                               #:got (bwk5-fingerprint
+                                      (assoc-ref parsed 'public-key))
+                               #:name "and the fingerprint still names the key")))
+
+         (test "a public-only file carries no secret"
+               (let* ((text (bwk5-public-key-text #:public-key alice-public))
+                      (parsed (bwk5-parse-key-text text)))
+                 (assert-true (string-prefix? "bewaking-bwk5-public 1\n" text)
+                              #:name "the public form names itself")
+                 (assert-equal #:expect alice-public
+                               #:got (assoc-ref parsed 'public-key)
+                               #:name "the public half survives")
+                 (assert-equal #:expect #f
+                               #:got (assoc-ref parsed 'secret-key)
+                               #:name "there is no secret in it")))
+
+         (test "a chosen key id is kept and validated"
+               (let ((text (bwk5-key-text #:key-id "pq-2026a"
+                                          #:public-key alice-public
+                                          #:secret-key alice-secret)))
+                 (assert-equal #:expect "pq-2026a"
+                               #:got (assoc-ref (bwk5-parse-key-text text)
+                                                'key-id)
+                               #:name "a label survives the round trip"))
+               (assert-true (raises?
+                             (lambda ()
+                               (bwk5-key-text #:key-id "has a space"
+                                              #:public-key alice-public
+                                              #:secret-key alice-secret)))
+                            #:name "a key id with whitespace is refused")
+               (assert-true (raises?
+                             (lambda ()
+                               (bwk5-key-text #:key-id "has.a.dot"
+                                              #:public-key alice-public
+                                              #:secret-key alice-secret)))
+                            #:name "a key id with a dot is refused"))
+
+                  (test "a damaged key file is refused whole"
+               (let* ((good (bwk5-key-text #:public-key alice-public
+                                          #:secret-key alice-secret))
+                     (one-byte-short
+                      (string-join
+                       (map (lambda (line)
+                              (if (string-prefix? "secret " line)
+                                  (substring line 0 (- (string-length line) 2))
+                                  line))
+                            (string-split good #\newline))
+                       "\n")))
+                 (assert-equal #:expect (length (string-split good #\newline))
+                               #:got (length (string-split
+                                              (bwk5-key-text
+                                               #:public-key alice-public
+                                               #:secret-key alice-secret)
+                                              #\newline))
+                               #:name "the same input writes the same file")
+                 (assert-true
+                  (raises?
+                   (lambda ()
+                     (bwk5-key-text #:public-key alice-public
+                                    #:secret-key (bytevector-slice
+                                                 alice-secret 0 2431))))
+                  #:name "the writer refuses a secret of the wrong length")
+                 (assert-true
+                  (raises?
+                   (lambda ()
+                     (bwk5-key-text #:public-key mallory-public
+                                    #:secret-key alice-secret)))
+                  #:name "the writer refuses a pair whose halves disagree")
+                 (for-each
+                  (lambda (case)
+                    (assert-true (raises? (lambda ()
+                                            (bwk5-parse-key-text (cdr case))))
+                                 #:name (car case)))
+                  (list (cons "an empty file is refused" "")
+                        (cons "another format is refused"
+                              (string-replace-substring good
+                                                        "bewaking-bwk5-key"
+                                                        "bewaking-bwk5-keys"))
+                        (cons "an unknown version is refused"
+                              (string-replace-substring good
+                                                        "bewaking-bwk5-key 1"
+                                                        "bewaking-bwk5-key 2"))
+                        (cons "a missing public line is refused"
+                              (string-join
+                               (filter (lambda (line)
+                                         (not (string-prefix? "public " line)))
+                                       (string-split good #\newline))
+                               "\n"))
+                        (cons "a secret line in a public-only file is refused"
+                              (string-replace-substring good
+                                                        "bewaking-bwk5-key"
+                                                        "bewaking-bwk5-public"))
+                        (cons "a truncated secret is refused one-byte-short"
+                              one-byte-short)
+                        (cons "a non-hexadecimal public key is refused"
+                              (string-replace-substring good "public "
+                                                        "public zz"))
+                        (cons "an unknown field is refused"
+                              (string-append good "\nextra 1\n"))
+                        (cons "a short public key is refused"
+                              (string-append "bewaking-bwk5-public 1\n"
+                                             "key-id pq-x\n"
+                                             "public 00ff\n"))))))
+
+         (test "the two halves of a key pair are checked against each other"
+               (assert-true (bwk5-ml-kem-half-matches? alice-public alice-secret)
+                            #:name "a matching pair is recognised")
+               (assert-false (bwk5-ml-kem-half-matches? mallory-public
+                                                       alice-secret)
+                             #:name "a public half from another pair is caught")
+               (assert-true (raises?
+                             (lambda ()
+                               (bwk5-ml-kem-half-matches?
+                                alice-public
+                                (bytevector-slice alice-secret 0 2400))))
+                            #:name "a secret of the wrong length is refused"))))
+
 (define (spec)
-  (veritas-run bwk5-envelope-suite))
+  (veritas-run bwk5-envelope-suite bwk5-key-file-suite))

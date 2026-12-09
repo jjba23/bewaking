@@ -8,7 +8,9 @@
   #:use-module (ice-9 rdelim)
   #:use-module (ice-9 textual-ports)
   #:use-module (srfi srfi-11)
+  #:use-module (rnrs bytevectors)
   #:use-module (bewaking crypto)
+  #:use-module (bewaking bwk5)
   #:use-module (bewaking bewaking)
   #:use-module (bewaking password)
   #:export (run usage))
@@ -23,7 +25,8 @@
   "bewaking — encrypted tokens, sealed objects and password tools
 
 Usage:
-  bewaking keygen           [--out FILE]
+  bewaking keygen           [--out FILE] [--pq] [--public-out FILE]
+  bewaking key inspect      --key FILE
   bewaking token generate   [options]
   bewaking token decrypt    [options]
   bewaking token inspect    [options]
@@ -45,6 +48,13 @@ Keys (required for token/object commands, unless --keyring is given):
   --keyring FILE                Scheme alist of key-id -> keys, for rotation
   --key-id LABEL                key id embedded when sealing (default \"default\")
   Environment fallbacks: BEWAKING_ENCRYPTION_KEY, BEWAKING_SIGNING_KEY
+
+Recipient-key mode (BWK5-HYB, post-quantum; alternative to the keys above):
+  --recipient-public-key-file FILE   seal to this recipient public key
+  --recipient-key-file FILE          open with this recipient key pair
+  Sealing needs the public half, opening needs both halves. Giving a recipient
+  key together with --encryption-key, --signing-key, --keyring or --kdf is an
+  error rather than a preference: one call is one mode.
 
 Rotation metadata (recorded in the sealed header and covered by the cipher tag):
   --ttl-seconds N               seal data that expires N seconds from now
@@ -127,12 +137,28 @@ password verify:
 
 keygen:
   --out FILE                    write the key to FILE instead of printing it
+  --pq                          generate a BWK5-HYB recipient key pair
+  --public-out FILE             with --pq, write the public half to FILE
 
-  Prints a fresh 32-byte key, drawn from the system CSPRNG, as 64 lowercase
-  hexadecimal characters: one key for --encryption-key or --signing-key, and
-  two different keys for a deployment. Standard output is only used when it is
-  a terminal, so a redirect into a log is refused rather than obeyed; --out
-  creates the file with mode 0600 and refuses a path that already exists.
+  Without --pq it prints a fresh 32-byte key, drawn from the system CSPRNG, as
+  64 lowercase hexadecimal characters: one key for --encryption-key or
+  --signing-key, and two different keys for a deployment. Standard output is
+  only used when it is a terminal, so a redirect into a log is refused rather
+  than obeyed; --out creates the file with mode 0600 and refuses a path that
+  already exists.
+
+  With --pq it writes a BWK5-HYB recipient key pair: --out holds the secret
+  half (mode 0600) and --public-out the public half, which is what
+  --recipient-public-key-file reads. The public half is not a secret and may be
+  published; the secret half is the key.
+
+key inspect:
+  --key FILE                    a key file written by `keygen --pq'
+
+  Prints the key id, the fingerprint, the sizes and whether the ML-KEM half of
+  the secret matches the public half. It never prints the secret. The X25519
+  half cannot be re-derived from its scalar here, so it is reported as
+  unchecked rather than claimed.
 
 Examples:
   bewaking keygen --out ./encryption.key
@@ -260,6 +286,78 @@ Examples:
 (define (key-id-option options)
   "Return the key id to embed when sealing, defaulting to the library default."
   (or (opt options "key-id") default-key-id))
+
+(define (symmetric-arguments-given? options)
+  "Return #t when any symmetric key, keyring or its environment fallback was
+   given, so a call that also names a recipient key can be refused instead of
+   silently preferring one mode."
+  (or (opt options "encryption-key") (opt options "encryption-key-file")
+      (opt options "signing-key") (opt options "signing-key-file")
+      (opt options "keyring")
+      (getenv "BEWAKING_ENCRYPTION_KEY") (getenv "BEWAKING_SIGNING_KEY")))
+
+(define (read-bwk5-key-file-here options name)
+  "Read the BWK5 key file named by option @var{name}, aborting when it is
+   missing."
+  (let ((file (opt options name)))
+    (unless file
+      (cli-error "--~a FILE is required" name))
+    (read-bwk5-key-file file)))
+
+(define (require-seal-keys options)
+  "Resolve the sealing mode.
+
+   Returns five values: the encryption key, the signing key, the keyring, the
+   key id, and the BWK5-HYB recipient public key (#f when the symmetric mode is
+   in use). A recipient key together with the symmetric keys is refused here,
+   before any work is done, and so is a --kdf: there is no passphrase to derive
+   from in recipient mode."
+  (cond
+   ((opt options "recipient-public-key-file")
+    (when (symmetric-arguments-given? options)
+      (cli-error
+       "give either --recipient-public-key-file or the symmetric keys, not both"))
+    (when (opt options "kdf")
+      (cli-error "--kdf does not apply when sealing to a recipient key"))
+    (let ((parsed (read-bwk5-key-file-here options
+                                            "recipient-public-key-file")))
+      (values #f #f #f (key-id-option options)
+              (assoc-ref parsed 'public-key))))
+   ((opt options "recipient-key-file")
+    (cli-error
+     "--recipient-key-file opens data; sealing needs --recipient-public-key-file"))
+   (else
+    (let-values (((encryption-key signing-key keyring key-id)
+                  (require-keys options)))
+      (values encryption-key signing-key keyring key-id #f)))))
+
+(define (require-open-keys options)
+  "Resolve the opening mode.
+
+   Returns five values: the encryption key, the signing key, the keyring, the
+   recipient public key and the recipient secret key (all #f except the last
+   two in recipient mode). Opening needs both halves of the pair, because the
+   fingerprint in the body is what proves the pair is the one the envelope
+   names."
+  (cond
+   ((opt options "recipient-key-file")
+    (when (symmetric-arguments-given? options)
+      (cli-error
+       "give either --recipient-key-file or the symmetric keys, not both"))
+    (let ((parsed (read-bwk5-key-file-here options "recipient-key-file")))
+      (unless (assoc-ref parsed 'secret-key)
+        (cli-error
+         "~a holds a public key only; opening needs the key pair"
+         (opt options "recipient-key-file")))
+      (values #f #f #f (assoc-ref parsed 'public-key)
+              (assoc-ref parsed 'secret-key))))
+   ((opt options "recipient-public-key-file")
+    (cli-error
+     "--recipient-public-key-file seals data; opening needs --recipient-key-file"))
+   (else
+    (let-values (((encryption-key signing-key keyring key-id)
+                  (require-keys options)))
+      (values encryption-key signing-key keyring #f #f)))))
 
 (define (require-keys options)
   "Return four values: the encryption key, signing key, keyring and key id.
@@ -390,40 +488,125 @@ Examples:
 
 ;; ====== keygen command ======
 
-(define (write-key-file file key)
-  "Write @var{key} to a new @var{file} only its owner can read.
+(define* (write-key-file file text #:key (mode #o600))
+  "Write @var{text} to a new @var{file} with @var{mode}.
 
    O_EXCL refuses a path that already exists, so a key is never written over
-   the one it replaces and a symlink is not followed. The mode is 0600, and a
-   umask can only take bits away from it."
+   the one it replaces and a symlink is not followed. The mode is 0600 for a
+   secret key, and a umask can only take bits away from it."
   (when (file-exists? file)
     (cli-error "~a already exists; refusing to overwrite a key file" file))
   (let ((port (catch 'system-error
                 (lambda ()
-                  (open file (logior O_WRONLY O_CREAT O_EXCL) #o600))
+                  (open file (logior O_WRONLY O_CREAT O_EXCL) mode))
                 (lambda (key . args)
                   (cli-error "cannot create '~a': ~a" file
                              (strerror (car (list-ref args 3))))))))
-    (display key port)
-    (newline port)
+    (display text port)
+    (unless (string-suffix? "\n" text)
+      (newline port))
     (close-port port)))
 
 (define (keygen-command options positionals)
-  "Print a fresh 32-byte key as 64 hexadecimal characters, or --out it to a file.
+  "Generate a key, or a BWK5-HYB recipient key pair with --pq.
 
    Standard output is used only when it is a terminal. A redirect is what a log
    or a captured command line looks like from here, and a key that reaches one
-   is a key leaked, so the command refuses and names the option that keeps it."
+   is a key leaked, so the command refuses and names the option that keeps it.
+   A recipient key pair is always written to files: the secret half is 4864
+   characters and no terminal is a place to keep it."
   (when (pair? positionals)
     (cli-error "keygen: unexpected argument '~a'" (car positionals)))
-  (let ((file (opt options "out")))
-    (unless (or file (isatty? (current-output-port)))
-      (cli-error
-       "keygen: standard output is not a terminal, so the key would land in a log or a file; use --out FILE"))
-    (let ((key (bytes->base16 (random-bytes 32))))
-      (if file
-          (write-key-file file key)
-          (begin (display key) (newline))))))
+  (let ((file (opt options "out"))
+        (public-file (opt options "public-out")))
+    (if (opt options "pq")
+        (begin
+          (unless file
+            (cli-error
+             "keygen --pq: --out FILE is required, for the secret half of the pair"))
+          (when (and public-file (string=? public-file file))
+            (cli-error
+             "keygen --pq: --out and --public-out must be different files"))
+          (let-values (((public-key secret-key) (bwk5-hybrid-keypair)))
+            ;; The secret goes first: a run that fails on the public file must
+            ;; not leave a public key whose pair was never written.
+            (write-key-file file (bwk5-key-text #:public-key public-key
+                                                #:secret-key secret-key))
+            (when public-file
+              (write-key-file public-file
+                              (bwk5-public-key-text #:public-key public-key)
+                              #:mode #o644))
+            (display (string-append "wrote a BWK5-HYB key pair"
+                                    (if public-file
+                                        (format #f " (~a and ~a)" file
+                                                public-file)
+                                        (format #f " (~a)" file)))
+                     (if (isatty? (current-output-port))
+                         (current-output-port)
+                         (current-error-port)))
+            (newline (if (isatty? (current-output-port))
+                         (current-output-port)
+                         (current-error-port)))))
+        (begin
+          (when public-file
+            (cli-error
+             "keygen: --public-out needs --pq; a symmetric key has no public half"))
+          (unless (or file (isatty? (current-output-port)))
+            (cli-error
+             "keygen: standard output is not a terminal, so the key would land in a log or a file; use --out FILE"))
+          (let ((key (bytes->base16 (random-bytes 32))))
+            (if file
+                (write-key-file file key)
+                (begin (display key) (newline))))))))
+
+;; ====== key command ======
+
+(define (read-bwk5-key-file file)
+  "Read and parse the BWK5 key file @var{file}, or abort with a message naming
+   the file rather than only the line that went wrong."
+  (unless (file-exists? file)
+    (cli-error "cannot read key file '~a'" file))
+  (catch #t
+    (lambda () (bwk5-parse-key-text (read-file file)))
+    (lambda (key . args)
+      (cli-error "~a is not a usable key file: ~a" file
+                 (exception-message key args)))))
+
+(define (key-inspect-command options)
+  "Print what a recipient key file says about itself, without the secret."
+  (let ((file (opt options "key")))
+    (unless file
+      (cli-error "key inspect: --key FILE is required"))
+    (let* ((parsed (read-bwk5-key-file file))
+           (public-key (assoc-ref parsed 'public-key))
+           (secret-key (assoc-ref parsed 'secret-key))
+           (fingerprint (bwk5-fingerprint public-key)))
+      (format #t "file:        ~a~%" file)
+      (format #t "key-id:      ~a~%" (assoc-ref parsed 'key-id))
+      (format #t "fingerprint: ~a~%" (bytes->base16 fingerprint))
+      (format #t "public:      ~a bytes~%" (bytevector-length public-key))
+      (format #t "secret:      ~a~%"
+              (if secret-key (format #f "~a bytes" (bytevector-length
+                                                      secret-key))
+                  "none (public key)"))
+      (format #t "ml-kem half: ~a~%"
+              (if secret-key
+                  (if (bwk5-ml-kem-half-matches? public-key secret-key)
+                      "matches the secret"
+                      "DOES NOT match the secret")
+                  "n/a"))
+      (format #t "x25519 half: unverified (cannot be re-derived here)~%"))))
+
+(define (dispatch-key args)
+  (when (null? args)
+    (cli-error "key: missing subcommand (inspect)"))
+  (let-values (((options positionals) (parse-options (cdr args))))
+    (when (pair? positionals)
+      (cli-error "key ~a: unexpected argument '~a'" (car args)
+                 (car positionals)))
+    (case (string->symbol (car args))
+      ((inspect) (key-inspect-command options))
+      (else (cli-error "key: unknown subcommand '~a'" (car args))))))
 
 ;; ====== token command ======
 
@@ -445,7 +628,8 @@ Examples:
           (permissions ,@(parse-permissions (opt options "permissions")))))))
 
 (define (token-generate options)
-  (let-values (((encryption-key signing-key keyring key-id) (require-keys options)))
+  (let-values (((encryption-key signing-key keyring key-id recipient-public-key)
+                (require-seal-keys options)))
     (let-values (((ttl-seconds expires-at) (expiry-args options)))
       (let* ((validity-string (or (opt options "validity-seconds")
                                   default-validity-seconds))
@@ -467,7 +651,9 @@ Examples:
                                                    #:ttl-seconds ttl-seconds
                                                    #:expires-at expires-at
                                                    #:kdf (kdf-option
-                                                          options)))))))
+                                                          options)
+                                                   #:recipient-public-key
+                                                   recipient-public-key))))))
         (unless (and validity (> validity 0))
           (cli-error "--validity-seconds must be a positive integer"))
         (if token
@@ -482,7 +668,9 @@ Examples:
       (cli-error "token decrypt: provide --token or --token-file")))
 
 (define (token-decrypt options)
-  (let-values (((encryption-key signing-key keyring key-id) (require-keys options)))
+  (let-values (((encryption-key signing-key keyring recipient-public-key
+                   recipient-secret-key)
+                (require-open-keys options)))
     (let-values (((enforce-expiry? max-age-seconds max-kdf-memory-kib
                     max-kdf-iterations)
                   (open-policy-args options)))
@@ -498,7 +686,11 @@ Examples:
                                               #:max-kdf-memory-kib
                                               max-kdf-memory-kib
                                               #:max-kdf-iterations
-                                              max-kdf-iterations)))))
+                                              max-kdf-iterations
+                                              #:recipient-public-key
+                                              recipient-public-key
+                                              #:recipient-secret-key
+                                              recipient-secret-key)))))
         (if payload
             (begin (write payload) (newline))
             (cli-error "failed to decrypt token ~a"
@@ -542,7 +734,8 @@ Examples:
        (read-stdin-string))))
 
 (define (object-encrypt options)
-  (let-values (((encryption-key signing-key keyring key-id) (require-keys options)))
+  (let-values (((encryption-key signing-key keyring key-id recipient-public-key)
+                (require-seal-keys options)))
     (let-values (((ttl-seconds expires-at) (expiry-args options)))
       (let* ((datum (if (opt options "input")
                         (read-file-datum (opt options "input"))
@@ -560,14 +753,18 @@ Examples:
                                                #:ttl-seconds ttl-seconds
                                                #:expires-at expires-at
                                                #:kdf (kdf-option
-                                                      options))))))
+                                                      options)
+                                               #:recipient-public-key
+                                               recipient-public-key)))))
         (if sealed
             (begin (display sealed) (newline))
             (cli-error "failed to encrypt object ~a"
                        (failure-detail "(check the keys and key id)")))))))
 
 (define (object-decrypt options)
-  (let-values (((encryption-key signing-key keyring key-id) (require-keys options)))
+  (let-values (((encryption-key signing-key keyring recipient-public-key
+                   recipient-secret-key)
+                (require-open-keys options)))
     (let-values (((enforce-expiry? max-age-seconds max-kdf-memory-kib
                     max-kdf-iterations)
                   (open-policy-args options)))
@@ -584,7 +781,11 @@ Examples:
                                              #:max-kdf-memory-kib
                                              max-kdf-memory-kib
                                              #:max-kdf-iterations
-                                             max-kdf-iterations)))))
+                                             max-kdf-iterations
+                                             #:recipient-public-key
+                                             recipient-public-key
+                                             #:recipient-secret-key
+                                             recipient-secret-key)))))
         (if datum
             (begin (write datum) (newline))
             (cli-error "failed to decrypt object ~a"
@@ -595,8 +796,8 @@ Examples:
   (let ((out (opt options "out")))
     (unless out
       (cli-error "object seal: --out FILE is required"))
-    (let-values (((encryption-key signing-key keyring key-id)
-                  (require-keys options)))
+    (let-values (((encryption-key signing-key keyring key-id recipient-public-key)
+                  (require-seal-keys options)))
       (let-values (((ttl-seconds expires-at) (expiry-args options)))
         (let* ((datum (if (opt options "input")
                           (read-file-datum (opt options "input"))
@@ -614,7 +815,9 @@ Examples:
                                                  #:ttl-seconds ttl-seconds
                                                  #:expires-at expires-at
                                                  #:kdf (kdf-option
-                                                        options))))))
+                                                        options)
+                                                 #:recipient-public-key
+                                                 recipient-public-key)))))
           (if sealed
               (write-file out (sealed-file-text #:sealed sealed))
               (cli-error "failed to seal object ~a"
@@ -624,8 +827,9 @@ Examples:
   (let ((file (opt options "input")))
     (unless file
       (cli-error "object open: --input FILE is required"))
-    (let-values (((encryption-key signing-key keyring key-id)
-                  (require-keys options)))
+    (let-values (((encryption-key signing-key keyring recipient-public-key
+                   recipient-secret-key)
+                  (require-open-keys options)))
           (let-values (((enforce-expiry? max-age-seconds max-kdf-memory-kib
                           max-kdf-iterations)
                         (open-policy-args options)))
@@ -760,6 +964,7 @@ Examples:
         ((equal? (car args) "keygen")
          (let-values (((options positionals) (parse-options (cdr args))))
            (keygen-command options positionals)))
+        ((equal? (car args) "key") (dispatch-key (cdr args)))
         ((equal? (car args) "token") (dispatch-token (cdr args)))
         ((equal? (car args) "object") (dispatch-object (cdr args)))
         ((equal? (car args) "password") (dispatch-password (cdr args)))

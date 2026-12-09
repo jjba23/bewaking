@@ -1417,6 +1417,122 @@
                (assert-true (and (token-opened-with-iteration-ceiling 3) #t)
                             #:name "the same token opens once the ceiling allows its cost"))))
 
+;; ====== Recipient-key mode ======
+;;
+;; The same token and object API, sealed to a BWK5-HYB recipient key instead of
+;; to two shared symmetric keys. These tests hold the two promises that mode
+;; makes: a token or object made with a recipient key opens only with that key
+;; pair, and the two key modes do not mix.
+
+(define-values (recipient-public recipient-secret) (bwk5-hybrid-keypair))
+(define-values (other-public other-secret) (bwk5-hybrid-keypair))
+
+(define recipient-token-suite
+  (suite "Recipient-key tokens and objects"
+         (test "a token sealed to a recipient key opens with the pair"
+               (let* ((token (generate-token #:recipient-public-key
+                                             recipient-public
+                                             #:get-owner-details
+                                             get-owner-details))
+                      (payload (decrypt-token #:token token
+                                              #:recipient-public-key
+                                              recipient-public
+                                              #:recipient-secret-key
+                                              recipient-secret)))
+                 (assert-true (string? token)
+                              #:name "a token comes back")
+                 (assert-true (string-prefix? "BWK5." token)
+                              #:name "and it is a BWK5 envelope")
+                 (assert-equal #:expect "someone@jointhefreeworld.org"
+                               #:got (assoc-ref payload 'owner-email)
+                               #:name "the payload survives the hybrid envelope")
+                 (assert-equal #:expect "444959d3-7a8e-455e-b608-31e35145a2fa"
+                               #:got (assoc-ref payload 'owner-id)
+                               #:name "the owner is the one that was sealed in")))
+
+         (test "the envelope metadata is readable without a key"
+               (let* ((token (generate-token #:recipient-public-key
+                                             recipient-public
+                                             #:get-owner-details
+                                             get-owner-details))
+                      (metadata (envelope-metadata #:sealed token)))
+                 (assert-equal #:expect "BWK5"
+                               #:got (assoc-ref metadata 'version)
+                               #:name "the version is reported")
+                 (assert-true (string-prefix? "pq-"
+                                              (assoc-ref metadata 'key-id))
+                              #:name "and the key id is the readable BWK5 one")
+                 (assert-false (envelope-expired? #:sealed token)
+                               #:name "a token with no expiry is not expired")))
+
+         (test "an object sealed to a recipient key opens with the pair"
+               (let* ((datum '((db-password . "hunter2") (port . 5432)))
+                      (sealed (encrypt-object #:payload datum
+                                              #:recipient-public-key
+                                              recipient-public))
+                      (opened (decrypt-object #:object sealed
+                                              #:recipient-public-key
+                                              recipient-public
+                                              #:recipient-secret-key
+                                              recipient-secret)))
+                 (assert-true (string-prefix? "BWK5." sealed)
+                              #:name "the object is a BWK5 envelope")
+                 (assert-equal #:expect datum
+                               #:got opened
+                               #:name "the datum comes back unchanged")))
+
+         (test "the wrong key pair opens nothing"
+               (let* ((sealed (encrypt-object #:payload '((a . 1))
+                                              #:recipient-public-key
+                                              recipient-public)))
+                 (assert-false (decrypt-object #:object sealed
+                                               #:recipient-public-key
+                                               other-public
+                                               #:recipient-secret-key
+                                               other-secret)
+                               #:name "another recipient's key is refused")
+                 (assert-false (decrypt-token #:token sealed
+                                              #:recipient-public-key
+                                              other-public
+                                              #:recipient-secret-key
+                                              other-secret)
+                               #:name "and so is the token surface")))
+
+         (test "the two key modes do not mix"
+               (assert-false (generate-token #:recipient-public-key
+                                             recipient-public
+                                             #:encryption-key "key-one"
+                                             #:signing-key "key-two"
+                                             #:get-owner-details
+                                             get-owner-details)
+                             #:name "a recipient key with symmetric keys is refused")
+               (assert-false (encrypt-object #:payload '((a . 1))
+                                             #:recipient-public-key
+                                             recipient-public
+                                             #:kdf 'argon2id)
+                             #:name "a recipient key with a KDF is refused")
+               (assert-false (decrypt-token #:token
+                                            (generate-token
+                                             #:recipient-public-key
+                                             recipient-public
+                                             #:get-owner-details
+                                             get-owner-details)
+                                             #:recipient-public-key
+                                             recipient-public)
+                             #:name "opening with only the public half is refused")
+               (assert-false (decrypt-object #:object
+                                             (encrypt-object
+                                              #:payload '((a . 1))
+                                              #:recipient-public-key
+                                              recipient-public)
+                                             #:encryption-key "key-one"
+                                             #:signing-key "key-two"
+                                             #:recipient-public-key
+                                             recipient-public
+                                             #:recipient-secret-key
+                                             recipient-secret)
+                             #:name "opening with both modes is refused"))))
+
 (define (spec)
   (veritas-run generate-token-suite decode-token-suite lossless-token-suite
                garble-ungarble-string-suite bwk5-garble-suite
@@ -1425,4 +1541,4 @@
                generic-object-suite sealed-envelope-suite
                envelope-metadata-suite determinism-suite
                payload-primitives-suite sealed-file-suite
-               opening-bounds-suite))
+               opening-bounds-suite recipient-token-suite))

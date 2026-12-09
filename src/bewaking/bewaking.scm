@@ -42,6 +42,7 @@
   #:use-module (srfi srfi-11)
   #:use-module (rnrs bytevectors)
   #:use-module (bewaking crypto)
+  #:use-module (bewaking bwk5)
   ;; Base16 encoding and decoding are implemented in (bewaking crypto) and
   ;; re-exported here so that bewaking's public API is unchanged. The KDF
   ;; defaults and the Argon2 availability check come from there too, so callers
@@ -272,11 +273,13 @@ on every field, and returning either #t or #f representing validity status."
 
 (define (sealed-envelope? sealed)
   "Return #t when @var{sealed} is a bewaking envelope of any readable format
-   version."
+   version: a BWK3 one, which this module writes and reads, or a BWK5 one, which
+   the recipient-key mode of the token and object API reads."
   (and (string? sealed)
-       (any (lambda (version)
-              (string-prefix? (string-append version ".") sealed))
-            readable-seal-format-versions)
+       (or (bwk5-envelope? sealed)
+           (any (lambda (version)
+                  (string-prefix? (string-append version ".") sealed))
+                readable-seal-format-versions))
        #t))
 
 (define (parse-expires-at raw)
@@ -355,11 +358,13 @@ on every field, and returning either #t or #f representing validity status."
       ;; refuse the value everywhere else.
       (call-with-error-handler
        (lambda ()
-         (let ((info (parse-envelope sealed)))
-           (list (cons 'version (assoc-ref info 'version))
-                 (cons 'key-id (assoc-ref info 'key-id))
-                 (cons 'created-at (assoc-ref info 'created-at))
-                 (cons 'expires-at (assoc-ref info 'expires-at)))))
+         (if (bwk5-envelope? sealed)
+             (bwk5-metadata #:sealed sealed)
+             (let ((info (parse-envelope sealed)))
+               (list (cons 'version (assoc-ref info 'version))
+                     (cons 'key-id (assoc-ref info 'key-id))
+                     (cons 'created-at (assoc-ref info 'created-at))
+                     (cons 'expires-at (assoc-ref info 'expires-at))))))
        (lambda (key args) #f))
       #f))
 
@@ -624,13 +629,57 @@ on every field, and returning either #t or #f representing validity status."
     (check-envelope-freshness info enforce-expiry? now max-age-seconds)
     plaintext))
 
+;; ====== Recipient-key mode ======
+;;
+;; A token or an object is sealed either with the two symmetric keys, which is
+;; BWK3, or to a BWK5-HYB recipient public key. The mode is chosen by which
+;; arguments the caller gives, and mixing them is an error rather than a
+;; preference: a caller who passes a recipient key and a passphrase holds one
+;; belief about what protects the data, and silently honouring the other would
+;; make them wrong without telling them.
+;;
+;; Opening needs both halves of the recipient key, because the fingerprint in
+;; the body is what proves the key pair is the one the envelope names.
+
+(define (refuse-mixed-seal-arguments what recipient-public-key encryption-key
+                                    signing-key keyring kdf)
+  "Raise unless @var{recipient-public-key} is the only sealing mode given."
+  (when (or encryption-key signing-key keyring)
+    (error
+     (format #f "~a: give either #:recipient-public-key or the symmetric keys, not both."
+             what)))
+  (unless (equal? kdf default-kdf)
+    (error
+     (format #f "~a: there is no passphrase to derive from when sealing to a recipient key, so #:kdf does not apply."
+             what))))
+
+(define (refuse-mixed-open-arguments what recipient-public-key
+                                    recipient-secret-key encryption-key
+                                    signing-key keyring)
+  "Raise unless the recipient key pair is the only opening mode given."
+  (when (or encryption-key signing-key keyring)
+    (error
+     (format #f "~a: give either the recipient key pair or the symmetric keys, not both."
+             what)))
+  (unless (and recipient-public-key recipient-secret-key)
+    (error
+     (format #f "~a: opening needs both #:recipient-public-key and #:recipient-secret-key."
+             what))))
+
+(define (recipient-key-id key-id)
+  "Return the key id to record in a BWK5 envelope: @var{key-id} unless the
+   caller left the BWK3 default, in which case #f lets the envelope derive the
+   readable id from the recipient key's fingerprint."
+  (and key-id (not (equal? key-id default-key-id)) key-id))
+
 (define* (unsafe-generate-token #:key encryption-key signing-key keyring
                                 (key-id default-key-id)
                                 get-owner-details
                                 (token-validity-seconds (* 7 24 3600))
                                 ttl-seconds expires-at (kdf default-kdf)
                                 (now (current-time)) token-id
-                                (random-source random-bytes))
+                                (random-source random-bytes)
+                                recipient-public-key)
   "Generates a secure, versioned, authenticated token.
 
   #:key encryption-key:   The secret key (string) used for AES-256 encryption.
@@ -660,6 +709,9 @@ on every field, and returning either #t or #f representing validity status."
                           together with 'now' and 'token-id', and only to
                           reproduce a token exactly: a constant source reuses
                           nonces, which is unsafe for real data.
+  #:key recipient-public-key: a 1216-byte BWK5-HYB recipient public key. When
+                          given, the token is a BWK5 envelope sealed to it and
+                          the symmetric keys and #:kdf must not be supplied.
   #:returns: A versioned, authenticated token string."
 
   (let* ((owner-details (get-owner-details))
@@ -692,33 +744,46 @@ on every field, and returning either #t or #f representing validity status."
          ;; Serialize the payload and Base64-encode it for safe transport.
          (base64-payload (base64-encode (serialize-payload payload))))
 
-    ;; Resolve the keys (explicit or from the keyring) and seal the payload
-    ;; into a versioned, authenticated envelope.
-    (let-values (((effective-encryption-key effective-signing-key)
-                  (key-material #:keyring keyring #:key-id key-id
-                                #:encryption-key encryption-key
-                                #:signing-key signing-key)))
-      (unless effective-encryption-key
-        (error
-         "generate-token: The #:encryption-key keyword argument is required."))
-      (unless effective-signing-key
-        (error
-         "generate-token: The #:signing-key keyword argument is required."))
-      (seal-envelope #:plaintext base64-payload
-                     #:encryption-key effective-encryption-key
-                     #:signing-key effective-signing-key
-                     #:key-id key-id
-                     #:created-at current-timestamp
-                     #:ttl-seconds ttl-seconds #:expires-at expires-at
-                     #:kdf kdf
-                     #:random-source random-source))))
+    (if recipient-public-key
+        ;; BWK5-HYB: the token is sealed to the recipient's public key, and the
+        ;; envelope's own header is the associated data.
+        (begin
+          (refuse-mixed-seal-arguments "generate-token" recipient-public-key
+                                       encryption-key signing-key keyring kdf)
+          (bwk5-hyb-seal #:plaintext base64-payload
+                         #:recipient-public-key recipient-public-key
+                         #:key-id (recipient-key-id key-id)
+                         #:created-at current-timestamp
+                         #:ttl-seconds ttl-seconds #:expires-at expires-at
+                         #:random-source random-source))
+        ;; BWK3: resolve the keys (explicit or from the keyring) and seal the
+        ;; payload into a versioned, authenticated envelope.
+        (let-values (((effective-encryption-key effective-signing-key)
+                      (key-material #:keyring keyring #:key-id key-id
+                                    #:encryption-key encryption-key
+                                    #:signing-key signing-key)))
+          (unless effective-encryption-key
+            (error
+             "generate-token: The #:encryption-key keyword argument is required."))
+          (unless effective-signing-key
+            (error
+             "generate-token: The #:signing-key keyword argument is required."))
+          (seal-envelope #:plaintext base64-payload
+                         #:encryption-key effective-encryption-key
+                         #:signing-key effective-signing-key
+                         #:key-id key-id
+                         #:created-at current-timestamp
+                         #:ttl-seconds ttl-seconds #:expires-at expires-at
+                         #:kdf kdf
+                         #:random-source random-source)))))
 
 (define* (unsafe-decrypt-token #:key token encryption-key signing-key
                                keyring
                                (enforce-expiry? #t) max-age-seconds
                                (max-kdf-memory-kib default-open-max-memory-kib)
                                (max-kdf-iterations default-open-max-iterations)
-                               (now (current-time)))
+                               (now (current-time))
+                               recipient-public-key recipient-secret-key)
   "Decodes and validates a secure token created by `generate-token`.
 
   Tokens carry a version tag, a key id and an authentication tag inside the
@@ -744,6 +809,10 @@ on every field, and returning either #t or #f representing validity status."
   #:key max-kdf-iterations: The largest recorded Argon2id pass count (default
                         `default-open-max-iterations').
   #:key now:            Current Unix timestamp, for deterministic checks.
+  #:key recipient-public-key: the 1216-byte public half of a BWK5-HYB recipient
+                        key. With #:recipient-secret-key it opens a BWK5 token,
+                        and the symmetric keys must not be supplied.
+  #:key recipient-secret-key: the 2432-byte secret half of that key.
 
   #:returns: A parsed association list representing the token's payload if
              the token is valid and successfully decoded.
@@ -751,22 +820,38 @@ on every field, and returning either #t or #f representing validity status."
 
   (unless token
     (error "decrypt-token: The 'token' was not found."))
-  (unless (or keyring encryption-key)
+  (unless (or recipient-public-key recipient-secret-key
+              keyring encryption-key)
     (error "decrypt-token: The 'encryption-key' was not found."))
-  (unless (or keyring signing-key)
+  (unless (or recipient-public-key recipient-secret-key
+              keyring signing-key)
     (error "decrypt-token: The 'signing-key' was not found."))
 
-  (let* ((decrypted-payload (open-envelope #:sealed token
-                                           #:encryption-key encryption-key
-                                           #:signing-key signing-key
-                                           #:keyring keyring
-                                           #:enforce-expiry? enforce-expiry?
-                                           #:max-age-seconds max-age-seconds
-                                           #:max-kdf-memory-kib
-                                           max-kdf-memory-kib
-                                           #:max-kdf-iterations
-                                           max-kdf-iterations
-                                           #:now now))
+  (let* ((decrypted-payload
+          (if (or recipient-public-key recipient-secret-key)
+              (begin
+                (refuse-mixed-open-arguments "decrypt-token"
+                                             recipient-public-key
+                                             recipient-secret-key
+                                             encryption-key signing-key
+                                             keyring)
+                (bwk5-hyb-open #:sealed token
+                               #:recipient-public-key recipient-public-key
+                               #:recipient-secret-key recipient-secret-key
+                               #:enforce-expiry? enforce-expiry?
+                               #:max-age-seconds max-age-seconds
+                               #:now now))
+              (open-envelope #:sealed token
+                             #:encryption-key encryption-key
+                             #:signing-key signing-key
+                             #:keyring keyring
+                             #:enforce-expiry? enforce-expiry?
+                             #:max-age-seconds max-age-seconds
+                             #:max-kdf-memory-kib
+                             max-kdf-memory-kib
+                             #:max-kdf-iterations
+                             max-kdf-iterations
+                             #:now now)))
          ;; Check if decryption produced any output. An empty string often
          ;; indicates a decryption failure (e.g., wrong key).
          (_ (if (string-null? decrypted-payload)
@@ -784,7 +869,8 @@ on every field, and returning either #t or #f representing validity status."
                         (enforce-expiry? #t) max-age-seconds
                         (max-kdf-memory-kib default-open-max-memory-kib)
                         (max-kdf-iterations default-open-max-iterations)
-                        (now (current-time)))
+                        (now (current-time)) recipient-public-key
+                        recipient-secret-key)
   "Safely attempts to decrypt a given token.
    This function acts as a wrapper around `unsafe-decrypt-token`,
    catching any errors that occur during the decryption process.
@@ -801,6 +887,8 @@ on every field, and returning either #t or #f representing validity status."
                   token may record; the derivation runs before the tag can be
                   checked, so this bounds what a crafted token can cost.
      max-kdf-iterations: (Optional) the largest recorded Argon2id pass count.
+     recipient-public-key, recipient-secret-key: (Optional) both halves of a
+                 BWK5-HYB recipient key, to open a post-quantum token.
 
    Returns:
      The decrypted token payload if successful, otherwise `#f`
@@ -811,6 +899,8 @@ on every field, and returning either #t or #f representing validity status."
                            #:encryption-key encryption-key
                            #:signing-key signing-key
                            #:keyring keyring
+                           #:recipient-public-key recipient-public-key
+                           #:recipient-secret-key recipient-secret-key
                            #:enforce-expiry? enforce-expiry?
                            #:max-age-seconds max-age-seconds
                            #:max-kdf-memory-kib max-kdf-memory-kib
@@ -826,7 +916,7 @@ on every field, and returning either #t or #f representing validity status."
                          (token-validity-seconds (* 7 24 3600))
                          ttl-seconds expires-at (kdf default-kdf)
                          (now (current-time)) token-id
-                         (random-source random-bytes))
+                         (random-source random-bytes) recipient-public-key)
   "Safely attempts to generate a new token.
    This function wraps `unsafe-generate-token` to gracefully handle
    any potential errors during token creation.
@@ -842,6 +932,8 @@ on every field, and returning either #t or #f representing validity status."
      expires-at: (Optional) Explicit Unix timestamp for the envelope expiry.
      kdf: (Optional) Key-derivation specification; 'pbkdf2 (the default) or
           'argon2id, or an alist of parameters. Recorded in the token itself.
+     recipient-public-key: (Optional) a 1216-byte BWK5-HYB public key. Seals a
+          post-quantum token to it instead, and refuses the symmetric keys.
 
    Returns:
      A newly generated token string if successful, otherwise `#f`
@@ -860,7 +952,8 @@ on every field, and returning either #t or #f representing validity status."
                             #:kdf kdf
                             #:now now
                             #:token-id token-id
-                            #:random-source random-source))
+                            #:random-source random-source
+                            #:recipient-public-key recipient-public-key))
    (lambda (key args)
      (format (current-error-port) "Couldn't generate token: ~a~%"
              (condition-message key args))
@@ -869,7 +962,8 @@ on every field, and returning either #t or #f representing validity status."
 (define* (unsafe-encrypt-object #:key payload encryption-key signing-key
                                 keyring (key-id default-key-id)
                                 ttl-seconds expires-at (kdf default-kdf)
-                                created-at (random-source random-bytes))
+                                created-at (random-source random-bytes)
+                                recipient-public-key)
   "Seal an arbitrary Scheme datum (not just a token payload) into a portable,
    versioned, authenticated string. Any value that `write` can serialize is
    supported: alists, lists, vectors, numbers, strings, booleans, etc.
@@ -888,6 +982,9 @@ on every field, and returning either #t or #f representing validity status."
    #:key kdf: How the AES keys are derived from the two keys: 'pbkdf2 (the
                  default) or 'argon2id, or an alist of parameters as accepted
                  by `kdf-spec`. The choice travels inside the sealed body.
+   #:key recipient-public-key: a 1216-byte BWK5-HYB recipient public key. When
+                 given, the object is sealed to it and the symmetric keys and
+                 #:kdf must not be supplied.
    #:returns: A versioned, authenticated envelope string.
 
    #:example
@@ -895,31 +992,42 @@ on every field, and returning either #t or #f representing validity status."
                             #:encryption-key \"...\" #:signing-key \"...\")"
   (unless payload
     (error "encrypt-object: The 'payload' was not found."))
-  (unless (or keyring encryption-key)
+  (unless (or recipient-public-key keyring encryption-key)
     (error "encrypt-object: The 'encryption-key' was not found."))
-  (unless (or keyring signing-key)
+  (unless (or recipient-public-key keyring signing-key)
     (error "encrypt-object: The 'signing-key' was not found."))
-  (let-values (((effective-encryption-key effective-signing-key)
-                (key-material #:keyring keyring #:key-id key-id
-                              #:encryption-key encryption-key
-                              #:signing-key signing-key)))
-    (unless effective-encryption-key
-      (error "encrypt-object: The 'encryption-key' was not found."))
-    (unless effective-signing-key
-      (error "encrypt-object: The 'signing-key' was not found."))
-    (seal-envelope #:plaintext (base64-encode (serialize-payload payload))
-                   #:encryption-key effective-encryption-key
-                   #:signing-key effective-signing-key
-                   #:key-id key-id
-                   #:created-at (or created-at (current-time))
-                   #:ttl-seconds ttl-seconds #:expires-at expires-at
-                   #:kdf kdf
-                   #:random-source random-source)))
+  (if recipient-public-key
+      (begin
+        (refuse-mixed-seal-arguments "encrypt-object" recipient-public-key
+                                     encryption-key signing-key keyring kdf)
+        (bwk5-hyb-seal #:plaintext (base64-encode (serialize-payload payload))
+                       #:recipient-public-key recipient-public-key
+                       #:key-id (recipient-key-id key-id)
+                       #:created-at (or created-at (current-time))
+                       #:ttl-seconds ttl-seconds #:expires-at expires-at
+                       #:random-source random-source))
+      (let-values (((effective-encryption-key effective-signing-key)
+                    (key-material #:keyring keyring #:key-id key-id
+                                  #:encryption-key encryption-key
+                                  #:signing-key signing-key)))
+        (unless effective-encryption-key
+          (error "encrypt-object: The 'encryption-key' was not found."))
+        (unless effective-signing-key
+          (error "encrypt-object: The 'signing-key' was not found."))
+        (seal-envelope #:plaintext (base64-encode (serialize-payload payload))
+                       #:encryption-key effective-encryption-key
+                       #:signing-key effective-signing-key
+                       #:key-id key-id
+                       #:created-at (or created-at (current-time))
+                       #:ttl-seconds ttl-seconds #:expires-at expires-at
+                       #:kdf kdf
+                       #:random-source random-source))))
 
 (define* (encrypt-object #:key payload encryption-key signing-key
                          keyring (key-id default-key-id)
                          ttl-seconds expires-at (kdf default-kdf)
-                         created-at (random-source random-bytes))
+                         created-at (random-source random-bytes)
+                         recipient-public-key)
   "Safely seal an arbitrary Scheme datum. Wraps `unsafe-encrypt-object`,
    catching errors and returning #f instead of raising.
 
@@ -930,6 +1038,7 @@ on every field, and returning either #t or #f representing validity status."
                             #:encryption-key encryption-key
                             #:signing-key signing-key
                             #:keyring keyring
+                            #:recipient-public-key recipient-public-key
                             #:key-id key-id
                             #:ttl-seconds ttl-seconds
                             #:expires-at expires-at
@@ -946,7 +1055,8 @@ on every field, and returning either #t or #f representing validity status."
                                 (enforce-expiry? #t) max-age-seconds
                                 (max-kdf-memory-kib default-open-max-memory-kib)
                                 (max-kdf-iterations default-open-max-iterations)
-                                (now (current-time)))
+                                (now (current-time))
+                                recipient-public-key recipient-secret-key)
   "Reopen a string produced by `unsafe-encrypt-object`, returning the original
    Scheme datum. The envelope's authentication tag is checked as it is opened,
    so tampering is reported explicitly and no plaintext exists before that
@@ -968,24 +1078,42 @@ on every field, and returning either #t or #f representing validity status."
    #:key max-kdf-iterations: The largest recorded Argon2id pass count (default
                  `default-open-max-iterations').
    #:key now: Current Unix timestamp, for deterministic checks.
+   #:key recipient-public-key, recipient-secret-key: both halves of a BWK5-HYB
+                 recipient key, to open an object sealed to it.
    #:returns: The original Scheme datum."
   (unless object
     (error "decrypt-object: The 'object' was not found."))
-  (unless (or keyring encryption-key)
+  (unless (or recipient-public-key recipient-secret-key
+              keyring encryption-key)
     (error "decrypt-object: The 'encryption-key' was not found."))
-  (unless (or keyring signing-key)
+  (unless (or recipient-public-key recipient-secret-key
+              keyring signing-key)
     (error "decrypt-object: The 'signing-key' was not found."))
-  (let* ((decrypted-payload (open-envelope #:sealed object
-                                           #:encryption-key encryption-key
-                                           #:signing-key signing-key
-                                           #:keyring keyring
-                                           #:enforce-expiry? enforce-expiry?
-                                           #:max-age-seconds max-age-seconds
-                                           #:max-kdf-memory-kib
-                                           max-kdf-memory-kib
-                                           #:max-kdf-iterations
-                                           max-kdf-iterations
-                                           #:now now))
+  (let* ((decrypted-payload
+          (if (or recipient-public-key recipient-secret-key)
+              (begin
+                (refuse-mixed-open-arguments "decrypt-object"
+                                             recipient-public-key
+                                             recipient-secret-key
+                                             encryption-key signing-key
+                                             keyring)
+                (bwk5-hyb-open #:sealed object
+                               #:recipient-public-key recipient-public-key
+                               #:recipient-secret-key recipient-secret-key
+                               #:enforce-expiry? enforce-expiry?
+                               #:max-age-seconds max-age-seconds
+                               #:now now))
+              (open-envelope #:sealed object
+                             #:encryption-key encryption-key
+                             #:signing-key signing-key
+                             #:keyring keyring
+                             #:enforce-expiry? enforce-expiry?
+                             #:max-age-seconds max-age-seconds
+                             #:max-kdf-memory-kib
+                             max-kdf-memory-kib
+                             #:max-kdf-iterations
+                             max-kdf-iterations
+                             #:now now)))
          (_ (if (string-null? decrypted-payload)
                 (error
                  "decrypt-object: Decryption failed. Is the key or object correct?")))
@@ -1003,7 +1131,8 @@ on every field, and returning either #t or #f representing validity status."
                          (enforce-expiry? #t) max-age-seconds
                          (max-kdf-memory-kib default-open-max-memory-kib)
                          (max-kdf-iterations default-open-max-iterations)
-                         (now (current-time)))
+                         (now (current-time)) recipient-public-key
+                         recipient-secret-key)
   "Safely reopen a string produced by `encrypt-object`. Wraps
    `unsafe-decrypt-object`, catching errors and returning #f instead of raising.
 
@@ -1014,6 +1143,8 @@ on every field, and returning either #t or #f representing validity status."
                             #:encryption-key encryption-key
                             #:signing-key signing-key
                             #:keyring keyring
+                            #:recipient-public-key recipient-public-key
+                            #:recipient-secret-key recipient-secret-key
                             #:enforce-expiry? enforce-expiry?
                             #:max-age-seconds max-age-seconds
                             #:max-kdf-memory-kib max-kdf-memory-kib

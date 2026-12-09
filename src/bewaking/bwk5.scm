@@ -57,7 +57,12 @@
             bwk5-fingerprint
             bwk5-metadata
             bwk5-hyb-seal
-            bwk5-hyb-open))
+            bwk5-hyb-open
+            bwk5-key-id
+            bwk5-key-text
+            bwk5-public-key-text
+            bwk5-parse-key-text
+            bwk5-ml-kem-half-matches?))
 
 ;; ====== Layout ======
 ;;
@@ -229,7 +234,7 @@
     (error "bewaking: bwk5-fingerprint expects a bytevector public key."))
   (bytevector-slice (sha256-bytes recipient-public-key) 0 bwk5-fingerprint-length))
 
-(define (default-key-id fingerprint)
+(define (bwk5-key-id fingerprint)
   "Return a readable key id derived from @var{fingerprint}: =pq-= followed by
    its first eight bytes in hex, for example =pq-9f2c1a7b4e0d3c58=.
 
@@ -382,7 +387,7 @@
          ;; the associated data the outer tag covers.
          (header (format #f "~a.~a.~a.~a"
                          bwk5-version
-                         (or key-id (default-key-id fingerprint))
+                         (or key-id (bwk5-key-id fingerprint))
                          created-at
                          (or effective-expires bwk5-no-expiry))))
     (call-with-values
@@ -560,3 +565,176 @@
         ;; header.
         (check-freshness info enforce-expiry? now max-age-seconds)
         plaintext))))
+
+;; ====== Key files ======
+;;
+;; A recipient key pair travels as text, so it survives a copy-paste, a backup
+;; and a diff, and so a second implementation reads it with nothing but a hex
+;; decoder:
+;;
+;;     bewaking-bwk5-key 1
+;;     key-id pq-9f2c1a7b4e0d3c58
+;;     public <2432 lowercase hex characters>
+;;     secret <4864 lowercase hex characters>
+;;
+;; A public-only file uses =bewaking-bwk5-public 1= and carries no =secret=
+;; line. The parser is strict: every line is known, the version is the one this
+;; build writes, and both decoded lengths are exact, so a file that is short,
+;; long, misspelled or partly missing is refused whole rather than used in part.
+
+(define bwk5-key-magic
+  "bewaking-bwk5-key")
+
+(define bwk5-public-key-magic
+  "bewaking-bwk5-public")
+
+(define bwk5-key-file-version
+  1)
+
+(define ml-kem-768-public-key-offset-in-secret-key
+  ;; FIPS 203 lays a decapsulation key out as dkPKE(1152) || ek(1184) ||
+  ;; H(ek)(32) || z(32), so the encapsulation key sits inside it and can be
+  ;; compared with the public half instead of trusted.
+  (- ml-kem-768-secret-key-length ml-kem-768-public-key-length 64))
+
+(define (check-key-length what bytes expected)
+  "Raise an error unless @var{bytes} is a bytevector of @var{expected} bytes."
+  (unless (bytevector? bytes)
+    (error (format #f "bewaking: ~a must be a bytevector." what)))
+  (unless (= (bytevector-length bytes) expected)
+    (error (format #f "bewaking: ~a must be ~a bytes, not ~a."
+                   what expected (bytevector-length bytes)))))
+
+(define (bwk5-ml-kem-half-matches? public-key secret-key)
+  "Return #t when the ML-KEM encapsulation key inside @var{secret-key} equals
+   the ML-KEM half of @var{public-key}.
+
+   Only half the pair can be checked here: an X25519 public key cannot be
+   recomputed from its secret scalar without an implementation of the RFC 7748
+   ladder, which the KEM entry points do not expose. A key inspection therefore
+   proves the ML-KEM half and calls the other one unchecked."
+  (check-key-length "a BWK5-HYB public key" public-key
+                    bwk5-hybrid-public-key-length)
+  (check-key-length "a BWK5-HYB secret key" secret-key
+                    bwk5-hybrid-secret-key-length)
+  (constant-time-equal?
+   (bytevector-slice public-key 0 ml-kem-768-public-key-length)
+   (bytevector-slice secret-key ml-kem-768-public-key-offset-in-secret-key
+                     (+ ml-kem-768-public-key-offset-in-secret-key
+                        ml-kem-768-public-key-length))))
+
+(define* (bwk5-key-text #:key key-id public-key secret-key)
+  "Return the text of a recipient key file for @var{public-key} and
+   @var{secret-key}, with @var{key-id} as the label (default: the id derived
+   from the fingerprint).
+
+   The pair is written only when the two halves belong together, so a file this
+   function produces is one the opener can use. Write the result with mode 0600:
+   the secret half is the key."
+  (check-key-length "a BWK5-HYB public key" public-key
+                    bwk5-hybrid-public-key-length)
+  (check-key-length "a BWK5-HYB secret key" secret-key
+                    bwk5-hybrid-secret-key-length)
+  (when (and key-id (not (valid-key-id? key-id)))
+    (error
+     "bewaking: a key id must be a non-empty label without dots or whitespace."))
+  (unless (bwk5-ml-kem-half-matches? public-key secret-key)
+    (error
+     "bewaking: the secret key does not belong to this public key, so it is not written."))
+  (format #f "~a ~a~%key-id ~a~%public ~a~%secret ~a~%"
+          bwk5-key-magic bwk5-key-file-version
+          (or key-id (bwk5-key-id (bwk5-fingerprint public-key)))
+          (bytes->base16 public-key)
+          (bytes->base16 secret-key)))
+
+(define* (bwk5-public-key-text #:key key-id public-key)
+  "Return the text of a public-only recipient key file for @var{public-key}."
+  (check-key-length "a BWK5-HYB public key" public-key
+                    bwk5-hybrid-public-key-length)
+  (when (and key-id (not (valid-key-id? key-id)))
+    (error
+     "bewaking: a key id must be a non-empty label without dots or whitespace."))
+  (format #f "~a ~a~%key-id ~a~%public ~a~%"
+          bwk5-public-key-magic bwk5-key-file-version
+          (or key-id (bwk5-key-id (bwk5-fingerprint public-key)))
+          (bytes->base16 public-key)))
+
+(define (key-file-lines text)
+  "Return the non-empty, whitespace-trimmed lines of @var{text}."
+  (let loop ((lines (string-split text #\newline)) (kept '()))
+    (if (null? lines)
+        (reverse kept)
+        (let ((line (string-trim-both (car lines))))
+          (loop (cdr lines)
+                (if (string-null? line) kept (cons line kept)))))))
+
+(define (bwk5-parse-key-text text)
+  "Parse the text of a recipient key file into an alist with @code{key-id},
+   @code{public-key} and @code{secret-key} (#f for a public-only file).
+
+   Raises an error when the text is not exactly one well-formed key file of a
+   version this build knows: an unknown magic, an unknown version, an unknown
+   line, a repeated line, a missing line, a non-hexadecimal value, a decoded
+   length that is not the hybrid size, or a secret in a public-only file."
+  (unless (string? text)
+    (error "bewaking: bwk5-parse-key-text expects a string."))
+  (let* ((lines (key-file-lines text))
+         (header (and (pair? lines) (string-split (car lines) #\space))))
+    (unless (and header (= 2 (length header)))
+      (error "bewaking: not a BWK5 key file."))
+    (let ((magic (car header))
+          (version (cadr header)))
+      (unless (or (string=? magic bwk5-key-magic)
+                  (string=? magic bwk5-public-key-magic))
+        (error "bewaking: not a BWK5 key file."))
+      (unless (string=? version (number->string bwk5-key-file-version))
+        (error
+         (format #f "bewaking: unknown BWK5 key file version '~a'." version)))
+      (let loop ((rest (cdr lines)) (key-id #f) (public-key #f) (secret-key #f))
+        (if (null? rest)
+            (begin
+              (unless key-id
+                (error "bewaking: a BWK5 key file needs a 'key-id' line."))
+              (unless public-key
+                (error "bewaking: a BWK5 key file needs a 'public' line."))
+              (check-key-length "the public key" public-key
+                                bwk5-hybrid-public-key-length)
+              (cond ((and (string=? magic bwk5-key-magic) (not secret-key))
+                     (error
+                      "bewaking: a BWK5 key file needs a 'secret' line; a public key uses the public form."))
+                    ((and (string=? magic bwk5-public-key-magic) secret-key)
+                     (error
+                      "bewaking: a public key file must not carry a secret line.")))
+              (when secret-key
+                (check-key-length "the secret key" secret-key
+                                  bwk5-hybrid-secret-key-length))
+              (list (cons 'key-id key-id)
+                    (cons 'public-key public-key)
+                    (cons 'secret-key secret-key)))
+            (let* ((line (car rest))
+                   (parts (string-split line #\space)))
+              (unless (= 2 (length parts))
+                (error
+                 (format #f "bewaking: unknown line in a BWK5 key file: ~s" line)))
+              (let ((field (car parts))
+                    (value (cadr parts)))
+                (cond
+                 ((string=? field "key-id")
+                  (unless (valid-key-id? value)
+                    (error
+                     "bewaking: a key id must be a non-empty label without dots or whitespace."))
+                  (when key-id
+                    (error "bewaking: a BWK5 key file has one 'key-id' line."))
+                  (loop (cdr rest) value public-key secret-key))
+                 ((string=? field "public")
+                  (when public-key
+                    (error "bewaking: a BWK5 key file has one 'public' line."))
+                  (loop (cdr rest) key-id (base16->bytes value) secret-key))
+                 ((string=? field "secret")
+                  (when secret-key
+                    (error "bewaking: a BWK5 key file has one 'secret' line."))
+                  (loop (cdr rest) key-id public-key (base16->bytes value)))
+                 (else
+                  (error
+                   (format #f "bewaking: unknown line in a BWK5 key file: ~s"
+                           line)))))))))))
