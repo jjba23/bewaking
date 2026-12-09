@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        2.0.1
+Version:        2.0.2
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,11 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Wed Dec 09 2026 Josep Bigorra <jjbigorra@gmail.com> - 2.0.2
+- Adds a private vulnerability-reporting policy. No code or format change.
+  - SECURITY.md names the supported lines, what a report should include, what is in scope, and the documented limits that are not vulnerabilities.
+  - The README links the policy from its security section.
+  BWK5 remains the default writer and BWK3 the legacy path; the 2.0.1 security fixes and the reproducible benchmark are unchanged.
 * Wed Dec 09 2026 Josep Bigorra <jjbigorra@gmail.com> - 2.0.1
 - Security fixes, a reproducible benchmark and a clearer README.
   - Security: the Argon2id cost recorded by the inner seal is bounded before it is paid, at both the outer envelope and the inner payload, so a crafted body cannot ask the reader for the 4 GiB the primitive would accept.
