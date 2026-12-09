@@ -571,5 +571,101 @@
                                 (bytevector-slice alice-secret 0 2400))))
                             #:name "a secret of the wrong length is refused"))))
 
+;; The header bytes are authenticated as they appear, so the opener must accept
+;; only the spelling this library writes. These tests exist because a review
+;; found that `+1000', `01000' and `1000' were three spellings of one envelope
+;; that all opened: any deny-list or single-use table keyed on the envelope
+;; string would have missed two of them.
+;;
+;; The key-file error test is a regression test for a leak rather than a
+;; correctness bug: the parser used to quote the offending line, and the only
+;; lines that could fail were the `public' and `secret' ones - so one stray space
+;; printed a key half into a terminal, a log or a bug report.
+(define bwk5-hardening-suite
+  (suite "BWK5 header and key-file hardening"
+         (test "only the canonical stamp spelling opens"
+               (let* ((sealed-envelope (bwk5-hyb-seal #:plaintext "hello"
+                                                     #:recipient-public-key
+                                                     alice-public
+                                                     #:created-at 1000))
+                      (parts (envelope-parts sealed-envelope))
+                      (re-spelled
+                       (lambda (position field)
+                         (set-car! (list-tail parts position) field)
+                         (format #f "~a.~a.~a.~a.~a"
+                                 (list-ref parts 0) (list-ref parts 1)
+                                 (list-ref parts 2) (list-ref parts 3)
+                                 (list-ref parts 4)))))
+                 (assert-equal #:expect "hello"
+                               #:got (opened sealed-envelope)
+                               #:name "the canonical envelope opens")
+                 (let ((plus (re-spelled 2 "+1000")))
+                   (assert-false (bwk5-envelope? plus)
+                                 #:name "a created-at with a plus sign is not an envelope")
+                   (assert-error (lambda () (opened plus))
+                                 #:name "and it is refused"))
+                 (let ((padded (re-spelled 2 "01000")))
+                   (assert-false (bwk5-envelope? padded)
+                                 #:name "a zero-padded created-at is not an envelope")
+                   (assert-error (lambda () (opened padded))
+                                 #:name "and it is refused"))
+                 (let ((expires (re-spelled 3 "+1060")))
+                   (assert-false (bwk5-envelope? expires)
+                                 #:name "a plus sign in expires-at is not an envelope"))))
+
+         (test "a non-integer timestamp is refused when sealing"
+               (for-each
+                (lambda (case)
+                  (assert-true (raises? (cdr case)) #:name (car case)))
+                (list (cons "a float created-at is refused"
+                            (lambda ()
+                              (bwk5-hyb-seal #:plaintext "x"
+                                             #:recipient-public-key alice-public
+                                             #:created-at 1000.0)))
+                      (cons "a float expiry is refused"
+                            (lambda ()
+                              (bwk5-hyb-seal #:plaintext "x"
+                                             #:recipient-public-key alice-public
+                                             #:expires-at 2000.5)))
+                      (cons "a float ttl is refused"
+                            (lambda ()
+                              (bwk5-hyb-seal #:plaintext "x"
+                                             #:recipient-public-key alice-public
+                                             #:ttl-seconds 60.5))))))
+
+         (test "a key id longer than the format allows is refused"
+               (let ((long-id (make-string 129 #\a)))
+                 (assert-true (raises? (lambda ()
+                                         (bwk5-hyb-seal
+                                          #:plaintext "x"
+                                          #:recipient-public-key alice-public
+                                          #:key-id long-id)))
+                              #:name "sealing with an oversized key id is refused")
+                 (assert-true (raises? (lambda ()
+                                         (bwk5-key-text #:key-id long-id
+                                                        #:public-key alice-public
+                                                        #:secret-key alice-secret)))
+                              #:name "and so is writing a key file with one")))
+
+         (test "a key-file error never quotes the line"
+               (let* ((good (bwk5-key-text #:public-key alice-public
+                                           #:secret-key alice-secret))
+                      ;; One extra space is what a paste or an editor does; the
+                      ;; line then has three fields and is refused.
+                      (broken (string-replace-substring good "secret " "secret  "))
+                      (message (refusal-message
+                                (lambda () (bwk5-parse-key-text broken))))
+                      (secret-hex (substring (list-ref (string-split good
+                                                                     #\newline)
+                                                       3)
+                                             7)))
+                 (assert-true (string? message)
+                              #:name "the file is refused")
+                 (assert-false (string-contains message secret-hex)
+                               #:name "and the message does not contain the secret")
+                 (assert-false (and (string-contains message "secret  ") #t)
+                               #:name "nor the offending line")))))
+
 (define (spec)
-  (veritas-run bwk5-envelope-suite bwk5-key-file-suite))
+  (veritas-run bwk5-envelope-suite bwk5-key-file-suite
+               bwk5-hardening-suite))

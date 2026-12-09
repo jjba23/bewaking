@@ -140,11 +140,18 @@
 
 ;; ====== Header ======
 
+(define bwk5-key-id-maximum-length
+  ;; The header is authenticated as bytes, so an unbounded label would let a
+  ;; token grow for free; 128 bytes is what the design allows.
+  128)
+
 (define (valid-key-id? key-id)
-  "Return #t when @var{key-id} is a non-empty label without dots or whitespace,
-   so that it can be embedded in the dot-separated envelope header."
+  "Return #t when @var{key-id} is a non-empty label of at most 128 bytes without
+   dots or whitespace, so that it can be embedded in the dot-separated envelope
+   header and rebuilt from the parsed fields byte for byte."
   (and (string? key-id)
        (> (string-length key-id) 0)
+       (<= (string-length key-id) bwk5-key-id-maximum-length)
        (not (string-contains key-id "."))
        (not (string-any char-set:whitespace key-id))))
 
@@ -163,13 +170,23 @@
       (error (format #f "bewaking: malformed ~a envelope" bwk5-version)))
     (unless (valid-key-id? (list-ref parts 1))
       (error (format #f "bewaking: malformed ~a envelope (key-id)" bwk5-version)))
-    (let* ((created-at (string->number (list-ref parts 2)))
+    (let* ((raw-created-at (list-ref parts 2))
+           (created-at (string->number raw-created-at))
            (raw-expires-at (list-ref parts 3)))
-      (unless (integer? created-at)
+      ;; The stamp must be spelled the one way this library writes it. The
+      ;; header bytes are authenticated as they appear, and the opener rebuilds
+      ;; them from these numbers, so `+1000', `01000' and `1000' would otherwise
+      ;; be three spellings of one envelope that all open - and a deny-list or a
+      ;; single-use table keyed on the envelope string would miss two of them.
+      (unless (and (exact-integer? created-at)
+                   (string=? raw-created-at (number->string created-at)))
         (error
          (format #f "bewaking: malformed ~a envelope (created-at)" bwk5-version)))
       (unless (or (string=? raw-expires-at bwk5-no-expiry)
-                  (integer? (string->number raw-expires-at)))
+                  (and (exact-integer? (string->number raw-expires-at))
+                       (string=? raw-expires-at
+                                 (number->string
+                                  (string->number raw-expires-at)))))
         (error
          (format #f "bewaking: malformed ~a envelope (expires-at)" bwk5-version)))
       (list (cons 'version bwk5-version)
@@ -372,11 +389,11 @@
      "bwk5-hyb-seal: The 'key-id' must be a non-empty label without dots or whitespace."))
   (when (and expires-at ttl-seconds)
     (error "bwk5-hyb-seal: give either 'expires-at' or 'ttl-seconds', not both."))
-  (unless (integer? created-at)
+  (unless (exact-integer? created-at)
     (error "bwk5-hyb-seal: The 'created-at' must be an integer timestamp."))
-  (when (and expires-at (not (integer? expires-at)))
+  (when (and expires-at (not (exact-integer? expires-at)))
     (error "bwk5-hyb-seal: The 'expires-at' must be an integer timestamp."))
-  (when (and ttl-seconds (not (integer? ttl-seconds)))
+  (when (and ttl-seconds (not (exact-integer? ttl-seconds)))
     (error
      "bwk5-hyb-seal: The 'ttl-seconds' must be an integer number of seconds."))
   (let* ((fingerprint (bwk5-fingerprint recipient-public-key))
@@ -714,8 +731,12 @@
             (let* ((line (car rest))
                    (parts (string-split line #\space)))
               (unless (= 2 (length parts))
+                ;; Only the public and secret lines can reach here, so echoing
+                ;; the line would print a key half into a terminal, a log or a
+                ;; bug report. Name the field and nothing else.
                 (error
-                 (format #f "bewaking: unknown line in a BWK5 key file: ~s" line)))
+                 (format #f "bewaking: unknown line in a BWK5 key file (field '~a')."
+                         (car parts))))
               (let ((field (car parts))
                     (value (cadr parts)))
                 (cond
@@ -736,5 +757,5 @@
                   (loop (cdr rest) key-id public-key (base16->bytes value)))
                  (else
                   (error
-                   (format #f "bewaking: unknown line in a BWK5 key file: ~s"
-                           line)))))))))))
+                   (format #f "bewaking: unknown line in a BWK5 key file (field '~a')."
+                           field)))))))))))

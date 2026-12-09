@@ -841,6 +841,8 @@ Examples:
                                 #:encryption-key encryption-key
                                 #:signing-key signing-key
                                 #:keyring keyring
+                                #:recipient-public-key recipient-public-key
+                                #:recipient-secret-key recipient-secret-key
                                 #:enforce-expiry? enforce-expiry?
                                 #:max-age-seconds max-age-seconds
                                 #:max-kdf-memory-kib max-kdf-memory-kib

@@ -978,6 +978,31 @@ exit 3\n")))
                                    #t)
                               #:name "the payload is the token alist")))
 
+         (test "a sealed file round-trips with a recipient key"
+               (let* ((pair (make-recipient-key-pair! "sealed-file"))
+                      (datum-file (recipient-path "sealed-file.datum"))
+                      (sealed-file (recipient-path "sealed-file.out")))
+                 (call-with-output-file datum-file
+                   (lambda (port)
+                     (write '((db-password . "hunter2")) port)
+                     (newline port)))
+                 (assert-equal #:expect 0
+                               #:got (cdr (run-cli
+                                           (list "object" "seal"
+                                                 "--input" datum-file
+                                                 "--out" sealed-file
+                                                 "--recipient-public-key-file"
+                                                 (cdr pair))))
+                               #:name "sealing a file to a recipient key works")
+                 (let ((opened (run-cli (list "object" "open" "--input"
+                                              sealed-file
+                                              "--recipient-key-file"
+                                              (car pair)))))
+                   (assert-equal #:expect 0 #:got (cdr opened)
+                                 #:name "and opening it with the pair works")
+                   (assert-true (and (string-contains (car opened) "hunter2") #t)
+                                #:name "the datum comes back"))))
+
          (test "the CLI refuses to mix the two key modes"
                (let* ((sealed (recipient-token "mixing"))
                       (token (car sealed))
