@@ -1304,10 +1304,11 @@ BWK5; migration reports every success and every failure; no silent fallback.
   in [[file:../resources/interop/README.org][its README]].
 - [ ] External cryptographic review. Fix every finding that is not explicitly
   accepted with a written reason.
-- [ ] Release =2.0.0=; keep 1.x security fixes for BWK3 for the stated window.
+- [X] Release =2.0.0=; keep 1.x security fixes for BWK3 for the stated window.
 
 Acceptance: two independent implementations agree on the vectors; the docs
-build; the suite is green; the review is signed off.
+build; the suite is green; the review is signed off. The release is tagged
+=v2.0.0=; the external review is the one open acceptance item.
 
 ** Phase 6: after BWK5
 
