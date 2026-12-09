@@ -1,0 +1,49 @@
+#+title: Bewaking benchmark
+#+date: 2026-12-09
+#+options: toc:nil
+
+* Environment
+| Item | Value |
+|------+-------|
+| Command | guix shell -m manifest.scm -- guile -L ./src benchmark/benchmark.scm |
+| Guile | 3.0.11 |
+| libgcrypt | 1.12.4 |
+| OS | Heks GNU/Linux |
+| Kernel | 7.3.8_1 |
+| CPU | AMD Ryzen 5 7640U w/ Radeon 760M Graphics |
+
+The library was called directly; process startup and CLI parsing are
+outside every number. Each row is the wall time of one call, after
+three warm-up calls. The median is the number to quote.
+
+* Results
+| Operation | Payload | Min (ms) | Median (ms) | Mean (ms) | Runs |
+|-----------+---------+----------+-------------+-----------+------|
+| seal BWK5-SYM | 0 B | 3.505 | 3.673 | 3.865 | 200 |
+| open BWK5-SYM | 0 B | 3.500 | 3.652 | 3.738 | 200 |
+| seal BWK5-SYM | 256 B | 3.567 | 3.664 | 3.857 | 200 |
+| open BWK5-SYM | 256 B | 3.544 | 3.655 | 3.806 | 200 |
+| seal BWK5-SYM | 1 KiB | 3.633 | 3.736 | 3.903 | 100 |
+| open BWK5-SYM | 1 KiB | 3.614 | 3.704 | 3.822 | 100 |
+| seal BWK5-SYM | 1 MiB | 111.890 | 116.851 | 116.565 | 10 |
+| open BWK5-SYM | 1 MiB | 138.789 | 158.574 | 180.074 | 10 |
+| seal BWK5-SYM (Argon2id, 8 MiB) | 256 B | 6.928 | 7.730 | 7.844 | 20 |
+| open BWK5-SYM (Argon2id, 8 MiB) | 256 B | 6.475 | 6.935 | 7.081 | 20 |
+| seal BWK5-HYB | 0 B | 0.437 | 0.534 | 0.983 | 100 |
+| open BWK5-HYB | 0 B | 0.271 | 0.322 | 0.362 | 100 |
+| seal BWK5-HYB | 256 B | 0.510 | 1.959 | 2.003 | 100 |
+| open BWK5-HYB | 256 B | 0.305 | 0.357 | 0.583 | 100 |
+| seal BWK5-HYB | 1 KiB | 0.578 | 0.820 | 0.816 | 50 |
+| open BWK5-HYB | 1 KiB | 0.398 | 0.544 | 0.583 | 50 |
+| generate-token (BWK5-SYM) | small | 3.767 | 4.151 | 4.499 | 200 |
+| decrypt-token (BWK5-SYM) | small | 3.786 | 4.534 | 4.721 | 200 |
+| hybrid key pair (X25519 + ML-KEM-768) | - | 3.254 | 3.309 | 3.315 | 20 |
+| ML-KEM-768 key pair | - | 3.076 | 3.141 | 3.208 | 20 |
+| X25519 key pair | - | 0.136 | 0.145 | 0.146 | 50 |
+
+* What this does not measure
+The benchmark covers the library calls a request or a file operation
+makes. It does not measure a process, a database, a network round
+trip or the CLI's startup, and a 1 MiB hybrid envelope is left out
+because the KEM material dominates it: the design's 1 MiB case is a
+round-trip test, not a timing one.

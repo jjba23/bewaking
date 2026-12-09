@@ -1,0 +1,61 @@
+#+title: Reproducible benchmark
+#+author: Josep Bigorra
+#+email: jjbigorra@gmail.com
+#+options: toc:nil
+#+language: en
+
+[[file:../docs/index.org][Documentation index]] | [[file:../docs/bwk5.org][BWK5 envelopes]]
+
+* What this is
+:PROPERTIES:
+:CUSTOM_ID: what-this-is
+:END:
+
+=benchmark.scm= measures the library calls a request or a file operation makes:
+the symmetric and hybrid envelopes at several payload sizes, the token
+pipeline, and key generation. It prints an Org document with the environment it
+ran in and one row per operation: the minimum, median and mean wall time over a
+fixed number of runs.
+
+The median is the number to quote; the minimum is what a quiet process sees.
+The environment block is part of the result, because a measurement without its
+machine, Guile and libgcrypt versions is not reproducible.
+
+[[file:results.org][results.org]] is one recorded run, not a promise. Re-run the
+benchmark on your machine; the numbers will differ, and the script is the
+reproducible part.
+
+* Running it
+:PROPERTIES:
+:CUSTOM_ID: running-it
+:END:
+
+Inside the project's pinned environment:
+
+#+begin_src shell
+guix shell -m manifest.scm -- guile -L ./src benchmark/benchmark.scm
+#+end_src
+
+To record a run, redirect it:
+
+#+begin_src shell
+guix shell -m manifest.scm -- guile -L ./src \
+  benchmark/benchmark.scm > benchmark/results.org
+#+end_src
+
+=maak benchmark= runs the same script without the redirect, for a quick look.
+Use the command above for the recorded file: =maak='s own banner is not part of
+the document.
+
+* What it does not measure
+:PROPERTIES:
+:CUSTOM_ID: what-it-does-not-measure
+:END:
+
+- Process startup, CLI argument parsing and I/O. The benchmark calls the library
+  directly, so a CLI invocation costs more than the number here.
+- A database, a network round trip or a web request.
+- A 1 MiB hybrid envelope. The KEM material dominates it and the design treats
+  that case as a round-trip test, not a timing one.
+- Memory. The Argon2id rows record an 8 MiB cost; a different cost changes both
+  time and memory, and the derivation is measured at the cost the row names.

@@ -18,9 +18,10 @@
 ;; pick podman or docker from what the machine has instead of naming one.
 
 (define-module (maak)
-  #:export (agents compile container-build container-run default deploy dev 
-            diagrams docs fetch-skill fmt hot-reload hr package-docker repl 
-            slurp test version version-check sync-version release)
+  #:export (agents benchmark compile container-build container-run default
+            deploy dev diagrams docs fetch-skill fmt hot-reload hr
+            package-docker repl slurp test version version-check sync-version
+            release)
   #:declarative? #t
   #:use-module (maak maak)
   ;; A release finds a version by a pattern rather than by a
@@ -155,6 +156,15 @@ cannot state it itself."
       (~ "~a/api-docs/~a" deploy-api-docs-dir project-name)
       #:expand? #t)
   (delete-file-recursively "doc"))
+
+(define (benchmark)
+  "Run the reproducible benchmark and print it as an Org document.
+
+Redirect it into benchmark/results.org to record a run.  The task itself is
+quiet (`#:verbose? #f`) so the output is the document and nothing else."
+  (time-machine-manifest-shell (list "guile" "-L" "./src"
+                                     "./benchmark/benchmark.scm")
+                               #:verbose? #f))
 
 (define (test)
   "Run the project's tests."
