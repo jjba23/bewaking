@@ -26,7 +26,7 @@ makedepends=(
 )
 
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('8eeefa54478701a04ce5552e029e034231291f1bc35b8b54fd74675b88cb7f5d')
+sha256sums=('4d909c28038eb36e02eedb73c708405f72c1449229f120838a5f65aecae74893')
 
 # NOTE: guile-uuid is not in the official repositories or the AUR yet; the
 # package builds once guile-uuid is available.
