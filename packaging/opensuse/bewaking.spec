@@ -1,7 +1,7 @@
 # bewaking
 #
 # SPDX-License-Identifier: MIT
-# Copyright © Josep Bigorra <jjbigorra@gmail.com>
+# Copyright ?? Josep Bigorra <jjbigorra@gmail.com>
 #
 # spec file for package bewaking
 #
@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        1.0.3
+Version:        1.1.0
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,13 +88,15 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Wed Dec 09 2026 Josep Bigorra <jjbigorra@gmail.com> - 1.1.0
+- Add the BWK5 Phase 1 primitives (ML-KEM-768, X25519 and HKDF-SHA256) and the g2 and g3 garbling stages, with vectors and round-trip tests.
 * Mon Dec 07 2026 Josep Bigorra <jjbigorra@gmail.com> - 1.0.3
 - Pin Guix master and the channel that carries jointhefreeworld 2.0.14, relock the flake inputs, and pin the Arch source checksum that follows v1.0.2.
 * Thu Dec 03 2026 Josep Bigorra <jjbigorra@gmail.com> - 1.0.2
 - **The launcher finds its environment.** `./bin/bewaking` needs Guile with
   guile-gcrypt and guile-uuid on the load path, and outside the project's
-  environment the first command in the quick start died with a Guile backtrace —
-  `no code for module (gcrypt mac)` — instead of saying what was missing. The CLI
+  environment the first command in the quick start died with a Guile backtrace ???
+  `no code for module (gcrypt mac)` ??? instead of saying what was missing. The CLI
   was fine; the launcher was telling the wrong person.
   
   It now runs the command, and when the failure is a missing module it names the
@@ -132,7 +134,7 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
   
   - *Unbounded work on an untrusted token.* Opening derived the body key from the
     Argon2id cost recorded inside the body, before the tag could be checked, and
-    the only bound was the 4 GiB and four billion passes that sealing accepts —
+    the only bound was the 4 GiB and four billion passes that sealing accepts ???
     documented as a real denial-of-service primitive. Opening now has a ceiling of
     its own: 256 MiB of memory and 16 passes, enforced before anything is
     allocated and configurable with `#:max-kdf-memory-kib` / `#:max-kdf-iterations`
@@ -164,8 +166,8 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 * Thu Dec 03 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.8.0
 - The format used to exist in the code and in prose spread over four pages, with
   nothing an implementation could be checked against. `docs/wire.org` now
-  specifies the bytes of every layer — the sealed file, the BWK3 envelope, the
-  authenticated body, the garble, the inner seal and the payload — and
+  specifies the bytes of every layer ??? the sealed file, the BWK3 envelope, the
+  authenticated body, the garble, the inner seal and the payload ??? and
   `resources/vectors/bwk3-vectors.json` records three envelopes, one token and one
   sealed file byte for byte.
   
