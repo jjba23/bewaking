@@ -645,7 +645,23 @@
                                          (bwk5-key-text #:key-id long-id
                                                         #:public-key alice-public
                                                         #:secret-key alice-secret)))
-                              #:name "and so is writing a key file with one")))
+                              #:name "and so is writing a key file with one")
+                 (let ((control-id (string-append "a"
+                                                  (string (integer->char 0))
+                                                  "b")))
+                   (assert-true (raises? (lambda ()
+                                           (bwk5-hyb-seal
+                                            #:plaintext "x"
+                                            #:recipient-public-key alice-public
+                                            #:key-id control-id)))
+                                #:name "a control character in a key id is refused")
+                   (assert-true (raises? (lambda ()
+                                           (bwk5-key-text #:key-id control-id
+                                                          #:public-key
+                                                          alice-public
+                                                          #:secret-key
+                                                          alice-secret)))
+                                #:name "and so is writing a key file with one"))))
 
          (test "a key-file error never quotes the line"
                (let* ((good (bwk5-key-text #:public-key alice-public

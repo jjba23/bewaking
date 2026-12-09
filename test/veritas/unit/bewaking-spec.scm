@@ -1145,7 +1145,16 @@
                                         #:encryption-key some-valid-encryption-key
                                         #:signing-key some-valid-signing-key
                                         #:key-id "has.a.dot")))
-                            #:name "a key id containing a dot is rejected"))))
+                            #:name "a key id containing a dot is rejected")
+               (assert-true (raises? (lambda ()
+                                       (seal-envelope
+                                        #:plaintext "x"
+                                        #:encryption-key some-valid-encryption-key
+                                        #:signing-key some-valid-signing-key
+                                        #:key-id (string-append
+                                                  "a" (string (integer->char 0))
+                                                  "b"))))
+                            #:name "a control character in a key id is rejected"))))
 
 (define (fixed-bytes length)
   "A random source for a reproducible seal: every byte is zero. Safe in a test

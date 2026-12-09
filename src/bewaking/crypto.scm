@@ -1890,7 +1890,9 @@
         (format #f "bewaking: cannot seal with the '~a' key derivation."
                 name))))))
 
-(define (kdf-decrypt sealed key)
+(define* (kdf-decrypt sealed key #:key
+                      (max-memory-kib default-open-max-memory-kib)
+                      (max-iterations default-open-max-iterations))
   "Decrypt a Base64 string produced by `kdf-encrypt' (or, for the PBKDF2
    layout, by @code{openssl enc -aes256 -pbkdf2 -a -A}) under the string
    @var{key}, returning the original plaintext string.
@@ -1898,7 +1900,12 @@
    Which key derivation to use, and with which parameters, is read from the
    sealed payload itself, so nothing has to be configured to open old data.
    Raises an error when the payload is not sealed, when its parameters are out
-   of range, or when the padding is invalid — as happens with a wrong key."
+   of range, or when the padding is invalid — as happens with a wrong key.
+
+   An Argon2id payload records its own cost, and that cost is paid before the
+   padding can be checked. @var{max-memory-kib} and @var{max-iterations} bound
+   what an inbound payload may make this process spend; a payload above them is
+   refused before the derivation starts."
   (let* ((raw (base64->bytes sealed))
          (length (bytevector-length raw)))
     (cond
@@ -1924,6 +1931,7 @@
              (iterations (u32-bytes->unsigned-integer raw (+ m-offset 4)))
              (parallelism (u32-bytes->unsigned-integer raw (+ m-offset 8)))
              (body (bytevector-slice raw (+ m-offset 12) length)))
+        (check-open-cost memory-kib iterations max-memory-kib max-iterations)
         (validate-argon2id-parameters memory-kib iterations parallelism)
         (let* ((material (argon2id-derive key salt (+ key-length iv-length)
                                           #:memory-kib memory-kib

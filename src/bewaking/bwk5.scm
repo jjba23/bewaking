@@ -147,13 +147,17 @@
 
 (define (valid-key-id? key-id)
   "Return #t when @var{key-id} is a non-empty label of at most 128 bytes without
-   dots or whitespace, so that it can be embedded in the dot-separated envelope
-   header and rebuilt from the parsed fields byte for byte."
+   dots, whitespace or control characters, so that it can be embedded in the
+   dot-separated envelope header, rebuilt from the parsed fields byte for byte,
+   and written to a log without escaping."
   (and (string? key-id)
        (> (string-length key-id) 0)
        (<= (string-length key-id) bwk5-key-id-maximum-length)
        (not (string-contains key-id "."))
-       (not (string-any char-set:whitespace key-id))))
+       (not (string-any (lambda (c)
+                          (or (char-set-contains? char-set:whitespace c)
+                              (char-set-contains? char-set:iso-control c)))
+                        key-id))))
 
 (define (parse-envelope sealed)
   "Parse the BWK5 envelope @var{sealed} into an alist with @code{version},
@@ -324,8 +328,15 @@
                       k-inner iv-inner
                       (pkcs7-pad (string->utf8 (string-garble plaintext))))))
 
-(define (inner-open inner k-inner)
-  "Reverse `inner-seal', returning the payload string."
+(define (inner-open inner k-inner iv-inner)
+  "Reverse `inner-seal', returning the payload string.
+
+   @var{iv-inner} is the IV the key schedule derived. The inner seal stores its
+   own copy, and the format says the two MUST be equal: storing it keeps the
+   inner format self-describing, but a reader that used a different stored IV
+   would be opening a shape the sealer never wrote. The outer tag already
+   authenticates the stored value, so this check is a conformance check rather
+   than a security boundary."
   (let* ((magic-length (string-length bwk5-inner-magic))
          (iv-start (+ magic-length 1))
          (iv-end (+ iv-start iv-length)))
@@ -336,11 +347,14 @@
       (error "bewaking: malformed BWK5 envelope (inner magic)"))
     (unless (= (bytevector-u8-ref inner magic-length) bwk5-inner-version)
       (error "bewaking: malformed BWK5 envelope (inner version)"))
-    (let* ((iv (bytevector-slice inner iv-start iv-end))
-           (padded (aes-256-cbc-decrypt
-                    k-inner iv
-                    (bytevector-slice inner iv-end (bytevector-length inner)))))
-      (string-ungarble (utf8->string (pkcs7-unpad padded))))))
+    (let ((iv (bytevector-slice inner iv-start iv-end)))
+      (unless (constant-time-equal? iv iv-inner)
+        (error "bewaking: malformed BWK5 envelope (inner iv)"))
+      (let ((padded (aes-256-cbc-decrypt
+                     k-inner iv
+                     (bytevector-slice inner iv-end
+                                       (bytevector-length inner)))))
+        (string-ungarble (utf8->string (pkcs7-unpad padded)))))))
 
 ;; ====== Seal and open ======
 
@@ -575,7 +589,7 @@
                                                       associated-data)))
                                (inner (base64->bytes
                                        (string-ungarble-2 inner-text))))
-                          (inner-open inner k-inner))))))))))
+                          (inner-open inner k-inner iv-inner))))))))))
         ;; Expiry is enforced only now, outside the refusal wrapper: the tag has
         ;; verified, so this is the one answer that is allowed to differ. It
         ;; says nothing an attacker could not already read from the clear-text

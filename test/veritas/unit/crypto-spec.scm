@@ -559,7 +559,17 @@
                (assert-true (raises? (lambda ()
                                        (kdf-decrypt (tampered-argon2id-blob)
                                                     encryption-key)))
-                            #:name "a changed pass count no longer decrypts"))
+                            #:name "a changed pass count no longer decrypts")
+               (assert-true (raises? (lambda ()
+                                       (kdf-decrypt (sealed-with-argon2id)
+                                                    encryption-key
+                                                    #:max-memory-kib 4096)))
+                            #:name "a recorded memory cost above the ceiling is refused")
+               (assert-true (raises? (lambda ()
+                                       (kdf-decrypt (sealed-with-argon2id)
+                                                    encryption-key
+                                                    #:max-iterations 0)))
+                            #:name "a recorded pass count above the ceiling is refused"))
          (test "both readers keep their contracts"
                (assert-true (openssl-reader-refuses-argon2id?)
                             #:name "openssl-decrypt refuses what the OpenSSL CLI could not read")

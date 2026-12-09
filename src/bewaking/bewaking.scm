@@ -159,13 +159,20 @@ on every field, and returning either #t or #f representing validity status."
      (encrypt-payload \"mysecretdata\" \"mysecretkey\" #:kdf 'argon2id)"
   (kdf-encrypt payload k #:kdf kdf #:salt salt))
 
-(define (decrypt-payload payload k)
+(define* (decrypt-payload payload k #:key
+                          (max-memory-kib default-open-max-memory-kib)
+                          (max-iterations default-open-max-iterations))
   "Decrypt a payload previously produced by `encrypt-payload`, by
    @code{openssl enc -aes256 -pbkdf2 -a -A}, or by any other implementation of
    that format. Which key derivation to use is read from the payload itself, so
    no options are needed to open data sealed with either KDF. Raises an error
    when the input is not a sealed payload or when its padding is invalid, which
    is how a wrong key is reported.
+
+   The payload records its own Argon2id cost, and that cost is paid before the
+   padding can be checked. @var{max-memory-kib} and @var{max-iterations} bound
+   what an untrusted payload may make this process spend; the defaults are the
+   same ceilings the authenticated envelope applies to its outer layer.
 
    #:args
      payload: The Base64-encoded, AES256-encrypted string to decrypt.
@@ -176,7 +183,9 @@ on every field, and returning either #t or #f representing validity status."
 
    #:example
      (decrypt-payload \"U2FsdGVkX1+...\" \"mysecretkey\")"
-  (kdf-decrypt payload k))
+  (kdf-decrypt payload k
+               #:max-memory-kib max-memory-kib
+               #:max-iterations max-iterations))
 
 (define* (open-authenticated-body body encryption-key signing-key
                                   #:key associated-data
@@ -198,7 +207,9 @@ on every field, and returning either #t or #f representing validity status."
                                              #:max-memory-kib max-memory-kib
                                              #:max-iterations max-iterations)))
          (inner (string-ungarble garbled)))
-    (decrypt-payload inner encryption-key)))
+    (decrypt-payload inner encryption-key
+                     #:max-memory-kib max-memory-kib
+                     #:max-iterations max-iterations)))
 
 ;; ====== Versioned, authenticated envelope ======
 ;;
@@ -256,12 +267,16 @@ on every field, and returning either #t or #f representing validity status."
   "default")
 
 (define (valid-key-id? key-id)
-  "Return #t when @var{key-id} is a non-empty label without dots or whitespace,
-   so that it can be embedded in the dot-separated envelope header."
+  "Return #t when @var{key-id} is a non-empty label without dots, whitespace or
+   control characters, so that it can be embedded in the dot-separated envelope
+   header and written to a log without escaping."
   (and (string? key-id)
        (> (string-length key-id) 0)
        (not (string-contains key-id "."))
-       (not (string-any char-set:whitespace key-id))))
+       (not (string-any (lambda (c)
+                          (or (char-set-contains? char-set:whitespace c)
+                              (char-set-contains? char-set:iso-control c)))
+                        key-id))))
 
 (define (sealed-envelope? sealed)
   "Return #t when @var{sealed} is a bewaking envelope of any format version this
@@ -555,7 +570,10 @@ on every field, and returning either #t or #f representing validity status."
                                      max-kdf-iterations))))
                 (string-ungarble
                  (decrypt-payload (string-ungarble-2 inner-text)
-                                  encryption-key))))
+                                  encryption-key
+                                  #:max-memory-kib max-kdf-memory-kib
+                                  #:max-iterations
+                                  max-kdf-iterations))))
             (lambda (key args) (refuse-unreadable-envelope)))))
       (check-envelope-freshness info enforce-expiry? now max-age-seconds)
       plaintext)))
