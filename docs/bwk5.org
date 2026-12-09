@@ -1123,19 +1123,32 @@ the published vectors are still open.
 
 ** Phase 3: API, CLI and key ring (issue #5)
 
-- [ ] Add the recipient key arguments to =seal-envelope=, =open-envelope=,
-  =generate-token=, =decrypt-token=, =encrypt-object= and =decrypt-object=.
+The recipient-key mode is wired through the token and object API and the CLI.
+`seal-envelope` and `open-envelope` stay the BWK3 primitives: BWK5 has its own
+seal and open in =(bewaking bwk5)=, and the dispatch that lets one function read
+both is Phase 4.
+
+- [X] Add the recipient key arguments to =generate-token=, =decrypt-token=,
+  =encrypt-object= and =decrypt-object=, and refuse to mix them with the
+  symmetric keys or with =#:kdf=. =seal-envelope= and =open-envelope= remain the
+  BWK3 pipeline until Phase 4 gives the reader a dispatch.
 - [ ] Add recipient entries to the key ring and enforce "one shape per entry".
-- [ ] Require the public half on open and test that a secret-only input is
-  refused.
-- [ ] Add =keygen --pq=, =key inspect=, =--recipient-public-key-file= and
-  =--recipient-key-file=.
-- [ ] Keep the refusal uniform: unknown key id, missing entry, retired entry,
-  fingerprint mismatch, bad commitment, wrong key and tampering are one
-  message. Use a fixed placeholder key pair, generated at startup, for an
-  unresolvable key id.
-- [ ] Document the memory-wiping limit and keep secret keys out of process
-  arguments and logs.
+  Deferred to Phase 4 with the migration: a key-ring entry is an alist of two
+  symmetric keys, a recipient entry carries two bytevectors and needs the public
+  half for the fingerprint check, and the shape change belongs with the decision
+  about what the default writer is. Until then a recipient key is a file, which
+  is what the CLI reads.
+- [X] Require the public half on open, and test that a secret-only or
+  public-only input is refused.
+- [X] Add =keygen --pq=, =key inspect=, =--recipient-public-key-file= and
+  =--recipient-key-file=, with the secret file at mode 0600, the public file at
+  0644, and the secret never accepted on a command line.
+- [X] Keep the refusal uniform on the BWK5 open path: every cryptographic
+  failure is one message, and the placeholder key pair is not needed because a
+  recipient key is not looked up in a key ring yet.
+- [X] Document the memory-wiping limit and keep secret keys out of process
+  arguments and logs: the key id, fingerprint and sizes are printed, the secret
+  never is, and both halves travel through files.
 
 Acceptance: a CLI round-trip with a recipient key; a key-id/fingerprint
 mismatch is refused; no secret appears in =ps=, shell history or an error

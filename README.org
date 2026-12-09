@@ -62,13 +62,17 @@ the inner Base64 seal and the final Base64url body are each permuted by a
 different reversible transform. The body is Base64url rather than Base16, which
 is two thirds of the size and still needs no escaping anywhere.
 
-BWK5 is a *design draft*, not released behaviour, and tokens and objects still
-travel in =BWK3=. The =BWK5-HYB= envelope itself is implemented in
-=(bewaking bwk5)= as =bwk5-hyb-seal= and =bwk5-hyb-open=, and covered by the
-suite: round-trips, the size budget, a flipped bit in every region of the body
-and every header field, the wrong key, and the one refusal message. The full
-design, the wire layout, the size budget and the phased implementation plan are
-in [[file:docs/bwk5.org][BWK5: hybrid post-quantum envelopes]].
+BWK5 is a *design draft* for the envelope's role as the default format, not
+released behaviour, and tokens and objects still travel in =BWK3= unless a
+recipient key is given. The =BWK5-HYB= envelope is implemented in
+=(bewaking bwk5)= as =bwk5-hyb-seal= and =bwk5-hyb-open=, with key files and a
+CLI round-trip: =keygen --pq=, =key inspect=,
+=--recipient-public-key-file= and =--recipient-key-file= seal and open a token
+or an object to a post-quantum recipient key. The suite covers round-trips, the
+size budget, a flipped bit in every region of the body and every header field,
+the wrong key, the one refusal message and the key files. The full design, the
+wire layout, the size budget, the measurements and the phased implementation
+plan are in [[file:docs/bwk5.org][BWK5: hybrid post-quantum envelopes]].
 
 ----------------
 

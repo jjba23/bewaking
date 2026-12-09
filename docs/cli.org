@@ -66,16 +66,55 @@ keys themselves are what =BEWAKING_ENCRYPTION_KEY= and =BEWAKING_SIGNING_KEY=
 hold. [[file:security.org::#choosing-and-keeping-keys][Choosing and keeping keys]]
 explains what makes a key weak and when to rotate one.
 
-*** Post-quantum keys (planned)
+*** Post-quantum keys
 :PROPERTIES:
 :CUSTOM_ID: post-quantum-keys
 :END:
 
-BWK5 is a design draft. It will add =keygen --pq= for a recipient key pair and
-=key inspect= for its key id and fingerprint, plus
-=--recipient-public-key-file= and =--recipient-key-file= for sealing and
-opening. The secret file stays =0600= and the public file can be shared. See
-[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]].
+BWK5-HYB replaces the two shared keys with a recipient key pair. =keygen --pq=
+generates the pair: =--out= holds the secret half with mode =0600= and
+=--public-out= the public half, which is meant to be published and is written
+mode =0644=:
+
+#+begin_src shell
+./bin/bewaking keygen --pq --out ./recipient.key --public-out ./recipient.pub
+./bin/bewaking key inspect --key ./recipient.key
+#+end_src
+
+=key inspect= prints the key id, the fingerprint, the two sizes and whether the
+ML-KEM half inside the secret matches the public half, and it never prints the
+secret. The X25519 half cannot be re-derived from its scalar here, so it is
+reported as unverified rather than claimed.
+
+The two files carry the same key id: the default is =pq-= followed by the first
+eight bytes of the fingerprint in hex, so a key needs no naming. Both are text,
+so they survive a copy-paste, a backup and a diff:
+
+#+begin_src text
+bewaking-bwk5-key 1
+key-id pq-9f2c1a7b4e0d3c58
+public <2432 lowercase hex characters>
+secret <4864 lowercase hex characters>
+#+end_src
+
+Sealing takes the public file and opening takes the pair:
+
+#+begin_src shell
+SEALED=$(./bin/bewaking token generate --owner-id 42 \
+  --recipient-public-key-file ./recipient.pub)
+./bin/bewaking token decrypt --token "$SEALED" --recipient-key-file ./recipient.key
+#+end_src
+
+=--recipient-public-key-file= and =--recipient-key-file= are alternatives to
+=--encryption-key=, =--signing-key=, =--keyring= and =--kdf=, not additions:
+giving both modes is an error rather than a preference, so a call never seals
+with less than the caller believed. A token or object sealed this way is a
+=BWK5= envelope; =token inspect= reads its header without any key, and a
+symmetric token and a post-quantum one are told apart by the version field.
+
+Sealing and opening need the pair to be complete: opening with the public file
+alone is refused, because the fingerprint in the body is what proves the key
+pair is the one the envelope names.
 
 ** Tokens
 :PROPERTIES:
