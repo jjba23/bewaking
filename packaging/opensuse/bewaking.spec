@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        1.3.1
+Version:        2.0.0
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,15 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Wed Dec 09 2026 Josep Bigorra <jjbigorra@gmail.com> - 2.0.0
+- BWK5 is the default writer and the only format the default reader accepts.
+  - Tokens and objects are sealed with BWK5-SYM unless a recipient public key is given, which seals BWK5-HYB.
+  - BWK3 is read only through open-legacy-envelope in the library or --format bwk3 on the command line; open-envelope refuses it, with no auto-detection and no fallback.
+  - reseal-envelope and bewaking migrate rewrite stored BWK3 data, carry the old expiry forward unless asked otherwise, and report every failure without skipping one.
+  - The symmetric suite is pinned by resources/vectors/bwk5-sym-vectors.json and opened by the independent Python reader, including its Argon2id vector; a tampered KDF identifier or Argon2id parameter is refused.
+  - Recipient key-ring entries carry one shape per entry, decided by the suite byte; a wrong-shape, missing, retired or not-yet-active entry gets the uniform refusal.
+  - A 1.x deployment must pass --format bwk3 to read its old data; the 1.x line keeps receiving BWK3 security fixes.
+  The external cryptographic review in issue #7 is outstanding. These bytes are stable and reviewable, not audited.
 * Wed Dec 09 2026 Josep Bigorra <jjbigorra@gmail.com> - 1.3.1
 - Documentation for the post-quantum envelope: a section that puts each construction decision next to what it buys, the evidence behind the claim (the envelope's 21 tests and 101 assertions, the independent Python reader that opens the published vectors, the measured cost), and the four findings the pre-release review fixed. The primitives page now documents (bewaking bwk5) - envelope, key files and the ML-KEM halves cross-check - the sealing page shows the recipient-key object flow, the development page lists the BWK5 suites and the interop command, and the installation page records that the envelope added no dependency. No behaviour changed.
 * Wed Dec 09 2026 Josep Bigorra <jjbigorra@gmail.com> - 1.3.0
