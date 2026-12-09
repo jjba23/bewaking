@@ -258,6 +258,15 @@
                (assert-equal #:expect "" #:got (string-garble-3 ""))
                (assert-equal #:expect "a" #:got (string-garble-3 "a"))
                (assert-equal #:expect "ba" #:got (string-garble-3 "ab")))
+         (test "known outputs pin the three and four part permutations"
+               (assert-equal #:expect "febadc"
+                             #:got (string-garble-2 "abcdef"))
+               (assert-equal #:expect "gfebadc"
+                             #:got (string-garble-2 "abcdefg"))
+               (assert-equal #:expect "hgdcbafe"
+                             #:got (string-garble-3 "abcdefgh"))
+               (assert-equal #:expect "ihgdcbafe"
+                             #:got (string-garble-3 "abcdefghi")))
          (test "a wrong inverse does not round-trip"
                (let ((s (make-garble-test-string 16)))
                  (assert-false (string=? s (string-ungarble-2 (string-garble-3 s)))
