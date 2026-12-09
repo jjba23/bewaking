@@ -58,14 +58,21 @@ The code employs a multi-layered approach to secure the token:
 3.  *Second Encryption (Signing/Outer Encryption):*
     - *The *garbled* (obfuscated) string from the previous step is then encrypted *again* using *AES-256* with a *different* key, called the ~signing-key~. This creates the final, external layer of encryption for the token. This layer essentially "signs" and seals the entire encrypted and garbled inner content, further protecting it and making it harder to tamper with.
 
-4. *Hexadecimal encoding*:
-   - The body (the KDF prefix, ciphertext and tag) is encoded into a hexadecimal string (in base16) for maximum portability across systems and for an extra layer of indirection.
+4. *Base64url encoding*:
+   - The body (the suite byte, the KDF prefix, the ciphertext and the tag) is
+     garbled once more and encoded as unpadded Base64url, which is two thirds
+     of the Base16 size and needs no escaping in a URL, a JSON string or a
+     cookie.
 
-When decrypting, the process is reversed: the token is first base16-decoded, then decrypted with the key derived from the ~signing-key~, then ungarbled, decrypted with the ~encryption-key~, and finally Base64-decoded to reveal the original payload.
+When decrypting, the process is reversed: the body is un-garbled and
+Base64url-decoded, then decrypted with the key derived from the ~signing-key~,
+then un-garbled and decrypted with the ~encryption-key~, and finally
+Base64-decoded to reveal the original payload.
 
-BWK3 has one garbling step: the inner Base64 seal is garbled once before the
-outer AES-256-GCM layer, and the envelope is then Base16-encoded. BWK5 adds
-two more stages; see [[file:bwk5.org::#layered-garbling][Layered garbling]].
+BWK5 has three garbling stages: the payload, the inner Base64 seal and the final
+Base64url body are each permuted by a different reversible transform. BWK3 had
+one; see [[file:bwk5.org::#layered-garbling][Layered garbling]]. The stages
+are obfuscation, not another layer of encryption.
 
 ---------
 
@@ -165,7 +172,7 @@ flowchart LR
   seal --> garble["string-garble()"]
   garble --> build["build header<br/>version · key-id · stamps"]
   build --> gcm["AES-256-GCM<br/>signing key, header as AAD"]
-  gcm --> token["BWK3.key-id.created.expires.body"]
+  gcm --> token["BWK5.key-id.created.expires.body"]
 
   classDef step fill:#0b1a14,stroke:#39ff88,color:#affcd4,stroke-width:1.6px
   classDef check fill:#06171c,stroke:#22d3ee,color:#a8f1ff,stroke-width:1.4px
@@ -188,13 +195,14 @@ A step that cannot proceed — a payload missing a field, a key that cannot seal
 #+begin_src mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "\"DejaVu Sans Mono\", ui-monospace, monospace", "lineColor": "#39ff88", "edgeLabelBackground": "#0a1114", "primaryTextColor": "#d6ffe9"}}}%%
 flowchart LR
-  token["BWK3 token"] --> version{"BWK3?"}
-  version --> b16["base16 decode"]
-  b16 --> tag["verify tag<br/>decrypt with signing key"]
+  token["BWK5 token"] --> version{"BWK5?"}
+  version --> b16["ungarble + base64url decode"]
+  b16 --> suite{"suite?"}
+  suite --> tag["verify tag<br/>decrypt with signing key"]
   tag --> expiry{"expired?"}
-  expiry --> ungarble["string-ungarble()"]
+  expiry --> ungarble["ungarble g2"]
   ungarble --> cbc["AES-256-CBC<br/>encryption key"]
-  cbc --> read["base64 decode<br/>read the datum"]
+  cbc --> read["ungarble g1 + base64 decode<br/>read the datum"]
   read --> valid{"valid?"}
   valid --> payload["payload alist"]
 
@@ -204,29 +212,32 @@ flowchart LR
   classDef io fill:#0d1418,stroke:#8b949e,color:#c9d1d9,stroke-width:1.2px
   class token,read io
   class tag,ungarble,cbc,b16 step
-  class version,expiry,valid check
+  class version,suite,expiry,valid check
   class payload out
 #+end_src
 
-Every "no" in that path — an unknown version, a failed tag, an expired
-envelope, a token whose payload is not valid — is the same refusal, and it
-names neither a key id nor a key. See
+Every "no" in that path — an unknown version, an unknown suite, a failed tag, an
+expired envelope, a token whose payload is not valid — is the same refusal, and
+it names neither a key id nor a key. See
 [[file:sealing.org::#a-refusal-does-not-enumerate-the-keyring][A refusal does
 not enumerate the keyring]].
 
-There is one format and one path: an envelope is opened by decoding it,
-verifying the GCM tag (which covers the header as associated data) and
-decrypting, and any version tag other than =BWK3= stops the flow at the version
-check.
+There is one reader for the current format: an envelope is opened by decoding
+it, reading the suite byte, requiring the keys that suite uses, verifying the
+GCM tag (which covers the header and the body prefix as associated data) and
+decrypting. A version tag other than =BWK5= stops the flow at the version
+check; =BWK3= data is opened only through =open-legacy-envelope= or
+=--format bwk3=.
 
 * Post-quantum tokens
 :PROPERTIES:
 :CUSTOM_ID: post-quantum-tokens
 :END:
 
-The BWK3 token pipeline is symmetric, so Shor's algorithm does not break it.
-What a quantum computer does break is the exchange of the two keys, which happens
-outside bewaking. =BWK5-HYB= removes that step: the sender encapsulates to the
+The symmetric token pipeline (BWK5-SYM, and BWK3 before it) is symmetric, so
+Shor's algorithm does not break it. What a quantum computer does break is the
+exchange of the two keys, which happens outside bewaking. =BWK5-HYB= removes that
+step: the sender encapsulates to the
 recipient's X25519 + ML-KEM-768 public key, mixes the two shared secrets with
 HKDF-SHA256, and runs the same inner CBC, garble and outer GCM pipeline. The
 token payload and the permission checks do not change.
@@ -254,8 +265,8 @@ Or from the shell:
 The envelope body is unpadded Base64url rather than hexadecimal, so the hybrid
 material costs about 1.6 KB per token instead of 2.4 KB: a 1 KiB payload still
 fits a 4 KiB cookie, and anything larger belongs in a sealed file, an object or
-server-side state. Tokens sealed with the two symmetric keys stay =BWK3= and stay
-compact, which is what a cookie that must stay small should use. See
-[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]].
+server-side state. Tokens sealed with the two symmetric keys are =BWK5-SYM= and
+stay compact, which is what a cookie that must stay small should use. See
+[[file:bwk5.org][BWK5: post-quantum envelopes]].
 
 ---------------------

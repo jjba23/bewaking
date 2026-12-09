@@ -109,8 +109,10 @@ SEALED=$(./bin/bewaking token generate --owner-id 42 \
 =--encryption-key=, =--signing-key=, =--keyring= and =--kdf=, not additions:
 giving both modes is an error rather than a preference, so a call never seals
 with less than the caller believed. A token or object sealed this way is a
-=BWK5= envelope; =token inspect= reads its header without any key, and a
-symmetric token and a post-quantum one are told apart by the version field.
+=BWK5-HYB= envelope; =token inspect= reads its header without any key. A
+symmetric token is also a =BWK5= envelope, so the two are told apart by the
+suite byte inside the body, not by the version field: =open-envelope= reads the
+suite and requires the keys that suite uses.
 
 Sealing and opening need the pair to be complete: opening with the public file
 alone is refused, because the fingerprint in the body is what proves the key
@@ -185,7 +187,7 @@ TOKEN=$(./bin/bewaking token generate --owner-id o1 \
 
 # Audit the header with no keys at all.
 ./bin/bewaking token inspect --token "$TOKEN"
-# version:    BWK3
+# version:    BWK5
 # key-id:     default
 # created-at: 1791709670
 # expires-at: 1791713270
@@ -240,6 +242,40 @@ Data sealed with the default PBKDF2 cost is unaffected: its 10 000 iterations
 are fixed by the format. A practical deployment that never opens tokens from
 outside can leave both options alone; one that does keeps them at or below what
 its own tokens need.
+
+** Migrating from BWK3
+:PROPERTIES:
+:CUSTOM_ID: migrating
+:END:
+
+The default reader expects =BWK5= and never guesses. To read a =BWK3= token or
+object, say so:
+
+#+begin_src shell
+./bin/bewaking token decrypt --token "$OLD" --format bwk3 \
+  --encryption-key "$K1" --signing-key "$K2"
+./bin/bewaking object open --input ./old.sealed --format bwk3 \
+  --encryption-key "$K1" --signing-key "$K2"
+#+end_src
+
+`--format bwk3` routes to the legacy reader, which refuses anything that is not
+BWK3. Without it, a BWK3 envelope is refused by the version check, so a typo
+cannot silently read the other format.
+
+To rewrite stored data, `migrate` reads a file of BWK3 envelopes -- one per line
+-- and writes the same plaintext as BWK5:
+
+#+begin_src shell
+./bin/bewaking migrate --input ./old-tokens.txt --out ./new-tokens.txt \
+  --encryption-key "$K1" --signing-key "$K2"
+#+end_src
+
+The old creation time and expiry are carried over unless `--ttl-seconds` or
+`--expires-at` replaces them, so a migration cannot silently make expired data
+live again. `--recipient-public-key-file` re-seals to a =BWK5-HYB= key instead.
+Every failure is reported on standard error with its line number, the good lines
+are still written, and the command exits 1 if any line failed; it never skips one
+quietly.
 
 ** Sealed objects
 :PROPERTIES:

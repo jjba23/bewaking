@@ -31,9 +31,13 @@ HMAC-SHA256, Base16, Base64 and Base64url) runs inside the Guile process, so
 bewaking spawns no subprocesses, needs no external command-line tools, and
 produces the same payload layout as ~openssl enc -aes256 -pbkdf2~.
 
-There is exactly one envelope format, =BWK3=: it is the only one bewaking writes
-and the only one it reads. Anything else, including an unstructured string that
-merely looks like a token, is refused rather than guessed at.
+The current envelope format is =BWK5=. Tokens and objects are sealed with
+=BWK5-SYM= by default, or with =BWK5-HYB= when a recipient key is given. =BWK3=
+data is still readable, but only through the explicit legacy path:
+=open-legacy-envelope= in the library or =--format bwk3= on the command line.
+=open-envelope= reads =BWK5= only and refuses =BWK3=, and anything else --
+including an unstructured string that merely looks like a token -- is refused
+rather than guessed at. There is no auto-detection and no fallback.
 
 You can find the technical Guile Scheme API documentation for Bewaking here:
 
@@ -46,11 +50,11 @@ https://jointhefreeworld.org/api-docs/bewaking/index.html
 :CUSTOM_ID: post-quantum
 :END:
 
-BWK3 is built from symmetric primitives, and AES-256 is not broken by Shor's
-algorithm. The post-quantum gap appears when a sender needs a recipient's
-public key, because that is a public-key operation. *BWK5-HYB closes it*, and it
-ships: seal a token or an object to a hybrid X25519 + ML-KEM-768 public key,
-with no shared secret to distribute first.
+The symmetric envelope is built from symmetric primitives, and AES-256 is not
+broken by Shor's algorithm. The post-quantum gap appears when a sender needs a
+recipient's public key, because that is a public-key operation. *BWK5-HYB closes
+it*, and it ships: seal a token or an object to a hybrid X25519 + ML-KEM-768
+public key, with no shared secret to distribute first.
 
 #+begin_src shell
 ./bin/bewaking keygen --pq --out ./recipient.key --public-out ./recipient.pub
@@ -93,17 +97,18 @@ the inner Base64 seal and the final Base64url body are each permuted by a
 different reversible transform. The body is Base64url rather than Base16, which
 is two thirds of the size and still needs no escaping anywhere.
 
-BWK5 is a *design draft* for the envelope's role as the default format, not
-released behaviour, and tokens and objects still travel in =BWK3= unless a
-recipient key is given. The =BWK5-HYB= envelope is implemented in
-=(bewaking bwk5)= as =bwk5-hyb-seal= and =bwk5-hyb-open=, with key files and a
-CLI round-trip: =keygen --pq=, =key inspect=,
-=--recipient-public-key-file= and =--recipient-key-file= seal and open a token
-or an object to a post-quantum recipient key. The suite covers round-trips, the
-size budget, a flipped bit in every region of the body and every header field,
-the wrong key, the one refusal message and the key files. The full design, the
-wire layout, the size budget, the measurements and the phased implementation
-plan are in [[file:docs/bwk5.org][BWK5: hybrid post-quantum envelopes]].
+Version 2.0.0 makes =BWK5= the default format. =BWK5-SYM= is the default for
+tokens and objects; =BWK5-HYB= is opt-in per call and uses the recipient key
+files and the CLI round-trip: =keygen --pq=, =key inspect=,
+=--recipient-public-key-file= and =--recipient-key-file=. The symmetric suite
+also has its own pinned vectors and an independent reader, and both suites are
+specified in [[file:docs/wire.org][the wire format specification]].
+
+A 1.x deployment reads its old data with =open-legacy-envelope= or
+=--format bwk3=, and rewrites it with =reseal-envelope= or =bewaking migrate=.
+The 1.x line keeps receiving BWK3 security fixes. The full design, the size
+budget, the measurements and the phased implementation plan are in
+[[file:docs/bwk5.org][BWK5: hybrid post-quantum envelopes]].
 
 ----------------
 
@@ -170,9 +175,9 @@ others where a topic continues:
 |----------+----------------|
 | [[file:docs/installation.org][Installation and dependencies]] | Every way to install, the complete dependency list and the OpenSSL wire format. |
 | [[file:docs/tokens.org][Tokens and payloads]] | What a token is, the double encryption pipeline, the payload fields and the token API. |
-| [[file:docs/sealing.org][Sealed envelopes and key rotation]] | The BWK3 format, the on-disk sealed file, authenticated metadata, reproducible sealing and rotation. |
-| [[file:docs/wire.org][Wire format specification]] | The normative bytes of every layer, and the vectors that pin them. |
-| [[file:docs/bwk5.org][BWK5: post-quantum envelopes]] | The design draft for hybrid X25519 + ML-KEM-768 envelopes, including the implementation plan and size budget. |
+| [[file:docs/sealing.org][Sealed envelopes and key rotation]] | The BWK5 format, the on-disk sealed file, authenticated metadata, reproducible sealing, rotation and the legacy path. |
+| [[file:docs/wire.org][Wire format specification]] | The normative bytes of both suites, the legacy path, and the vectors that pin them. |
+| [[file:docs/bwk5.org][BWK5: post-quantum envelopes]] | The symmetric and hybrid envelopes: key schedule, wire layout, size budget, measurements and what they do and do not protect. |
 | [[file:docs/cli.org][Command-line interface]] | Key generation, token, object and password commands, key sources and exit codes. |
 | [[file:docs/primitives.org][Cryptographic primitives]] | Base16/Base64, HMAC, PBKDF2, Argon2id, AES-GCM, ML-KEM-768, X25519, HKDF-SHA256 and OpenSSL interoperability. |
 | [[file:docs/passwords.org][Passwords]] | Strength scoring and generation, plus Argon2id PHC storage and verification. |

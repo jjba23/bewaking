@@ -28,10 +28,10 @@ guile -L ./src -L ./test -c '((@ (veritas runner) run-tests))'
 #+end_src
 
 The suite is one of two checks. The other is a reader written from the
-specification, sharing no code with this one, which opens the published
-=BWK5-HYB= vectors and checks the fingerprint, the commitment and the associated
-data; when the format changes, both have to agree before the vectors are
-re-pinned:
+specification, sharing no code with this one, which opens both suites' published
+vectors -- the hybrid fingerprint and commitment, and the symmetric KDF
+identifier and parameters -- and refuses the tampered forms; when the format
+changes, both have to agree before the vectors are re-pinned:
 
 #+begin_src shell
 python3 resources/interop/bwk5_open.py
@@ -121,12 +121,25 @@ Current coverage includes:
   [[file:../resources/vectors/bwk5-hyb-vectors.json][resources/vectors]] is
   opened with the recorded key pair at a fixed instant and compared with its
   recorded plaintext, header and commitment,
-- the wire format vectors: every recorded envelope in
-  [[file:../resources/vectors/bwk3-vectors.json][resources/vectors]] is
-  reproduced byte for byte from its recorded inputs, opened back to its recorded
-  plaintext, and refused once its tag is altered; the token vector's payload
-  text and the sealed-file text are checked the same way, so
-  [[file:wire.org][the specification]] cannot drift from the code.
+- the BWK5-SYM vectors: every recorded envelope in
+  [[file:../resources/vectors/bwk5-sym-vectors.json][resources/vectors]] is
+  reproduced byte for byte from its recorded draws, opened back to its recorded
+  plaintext, and refused once its suite byte, KDF identifier, Argon2id cost,
+  salt, nonce, ciphertext or tag is altered; a flipped Argon2id parameter is
+  refused before the cost is spent,
+- the BWK3 legacy path: every recorded envelope in
+  [[file:../resources/vectors/bwk3-vectors.json][resources/vectors]] opens
+  through =open-legacy-envelope= and is refused by =open-envelope=; the token
+  vector's payload text and the sealed-file text are checked the same way, so
+  [[file:wire.org][the specification]] cannot drift from the code,
+- migration: =reseal-envelope= turns a BWK3 envelope into BWK5, carries the old
+  id, creation time and expiry forward unless asked otherwise, can target a
+  recipient key, refuses a BWK5 input; =bewaking migrate= rewrites a batch and
+  reports every bad line on standard error while still writing the good ones,
+  exiting 1,
+- the one reader: =open-envelope= dispatches on the suite and refuses a
+  missing or wrong-shape keyring entry uniformly, while =open-legacy-envelope=
+  refuses a BWK5 envelope as arbitrary text.
 - the resource bounds a reader enforces: a payload whose recorded Argon2id cost
   is above the reader's ceiling — the default one and a caller's — is refused
   before any memory is spent, while a cost at the ceiling is derived; a password

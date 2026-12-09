@@ -26,10 +26,12 @@ What exists, concretely:
   `signing-key` provides authenticity, and the outer seal is AES-256-GCM whose tag
   covers the header as well as the body — so the expiry cannot be edited into the
   future without the parcel refusing to open.
-- **One envelope format, `BWK3`.** It is the only shape written and the only shape
-  read: `BWK3.<key-id>.<created-at>.<expires-at>.<body>`. An earlier bare Base16
-  token, an older format version, or arbitrary text is refused rather than guessed
-  at.
+- **One envelope family, `BWK5`.** It has two suites behind one shape,
+  `BWK5.<key-id>.<created-at>.<expires-at>.<body>`: `0x01`, the symmetric suite,
+  and `0x02`, the hybrid recipient-key suite. The suite byte is inside the
+  authenticated body. `BWK3` data is read only through the explicit legacy path;
+  an earlier bare Base16 token, an older format version, or arbitrary text is
+  refused rather than guessed at.
 - **Rotation metadata that is already usable.** `key-id` selects an entry in a
   keyring alist with optional `not-before`/`not-after` windows; a refusal is
   deliberately unspecific (unknown key, retired key, wrong key and tampering are
@@ -86,24 +88,17 @@ the obfuscation.
 
 ## Features that are in scope and not built yet
 
-- **Post-quantum recipient mode (BWK5).** X25519 + ML-KEM-768, HKDF-SHA256, and
-  the same AES-CBC/garble/AES-GCM pipeline with three garbling stages, so a
-  sender can seal to a public key without a shared secret first. The hard part is not the KEM; it is the
-  size budget, the key file format, and a migration that never silently
-  downgrades a token. The design is in `docs/bwk5.org`.
-- **Known-answer test vectors.** `seal-envelope` already takes a `random-source`
-  whose docstring names its purpose: reproducing an envelope exactly, "in a test
-  vector, or a compatibility check". What is missing is the file. The hard part is
-  that a vector has to pin the KDF, its parameters and both keys, or it proves
-  nothing about the pipeline.
+- **BWK5 token and sealed-file vectors.** Both envelope suites are pinned, but
+  the token payload under `BWK5` still needs one envelope per token shape before
+  its datum serialization is pinned the way `BWK3`'s is.
+- **An implementation by another project, and an external cryptographic
+  review.** Two implementations by this project show the specification is
+  followable; they do not show that the design is right. The review is the
+  remaining gate on calling the format audited.
 - **Rehash on verify.** The parameters are in the PHC string and
   `verify-password` reads them. The hard part is the interface: the answer has to
   carry "this hash is below today's cost" without turning a verification into a
   policy engine, and without a caller silently accepting a weak hash as current.
-- **Re-sealing for rotation.** Key ids, keyring windows and `open-envelope` are
-  there; re-sealing is not. The hard part is that re-sealing needs the plaintext,
-  so it is a read-then-write over every stored token — which means a report of what
-  is still on a retired key matters more than the re-seal itself.
 - **Typed conditions.** The crypto module exposes `call-with-error-handler` and
   `condition-message`, so callers distinguish expiry from tampering by matching text
   today; the hard part is a hierarchy that keeps refusals indistinguishable.

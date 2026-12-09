@@ -78,17 +78,19 @@ And the one thing this cannot do:
   valid data. Base16 is validated digit by digit, and Base64 is required to be
   the canonical form: a padded group whose unused bits are not zero is refused,
   so one value does not have two encodings that look different and decode the
-  same. The ~base64url->bytes~ decoder, the one BWK5's envelope body will use,
-  is stricter still: it takes no padding, no whitespace and no =+= or =/=, so a
-  body has exactly one acceptable spelling, and a stored token cannot be
-  rewritten into a different string that decodes to the same bytes.
+  same. The ~base64url->bytes~ decoder the BWK5 envelope body uses is stricter
+  still: it takes no padding, no whitespace and no =+= or =/=, so a body has
+  exactly one acceptable spelling, and a stored token cannot be rewritten into a
+  different string that decodes to the same bytes.
 - *Authenticity is checked explicitly, by one mechanism.* Every sealed value is
-  a BWK3 envelope, and its authenticity comes from AES-256-GCM, whose tag covers
-  the rotation metadata (=key-id=, =created-at=, =expires-at=) as associated
-  data. There is no second verification path: a token or object that was edited
-  is reported rather than silently accepted, and no field of the metadata can be
-  rewritten without invalidating the seal. The format is version-tagged so it can
-  evolve, and any tag other than the current one is refused outright.
+  a BWK5 envelope (or, through the explicit legacy path, a BWK3 one), and its
+  authenticity comes from AES-256-GCM, whose tag covers the version, the suite,
+  the rotation metadata (=key-id=, =created-at=, =expires-at=) and, for BWK5,
+  the whole body prefix as associated data. There is no second verification
+  path: a token or object that was edited is reported rather than silently
+  accepted, and no field of the metadata can be rewritten without invalidating
+  the seal. The format is version-tagged so it can evolve, and any tag other
+  than the current one is refused outright.
 - *Rotation policies are enforced, not advisory.* An envelope's =expires-at= is
   checked before its plaintext is returned (unless =#:enforce-expiry? #f= /
   =--allow-expired= explicitly asks otherwise), =#:max-age-seconds= bounds how
@@ -142,10 +144,11 @@ security. The practical post-quantum problem for a token library is therefore
 not "AES is broken"; it is "the key establishment around the token must not be
 classical".
 
-BWK3 has no public-key step. Its confidentiality rests on two symmetric keys,
-and those keys are not the part a quantum computer breaks. The part that would
-break is the out-of-band way a deployment exchanges those keys, which is
-outside bewaking. That is an honest limit, not a reason to do nothing:
+The symmetric envelope (BWK5-SYM, and BWK3 before it) has no public-key step.
+Its confidentiality rests on two symmetric keys, and those keys are not the part
+a quantum computer breaks. The part that would break is the out-of-band way a
+deployment exchanges those keys, which is outside bewaking. That is an honest
+limit, not a reason to do nothing:
 "harvest now, decrypt later" means a recorded public-key exchange can be broken
 years after it was captured.
 
@@ -198,13 +201,15 @@ What BWK5 does not change:
 - A weak passphrase is still weak. Argon2id makes guessing expensive; it does
   not add entropy.
 
-A BWK3 token is protected by AES-256 and by the secrecy of its keys; a future
-quantum computer does not read it without one of those keys. What BWK5 changes is
-the public-key step around it: a token sealed to a recipient public key cannot be
-decrypted from the recording alone, even years later, unless ML-KEM-768 falls
-too. For a deployment that wants that property today, seal to a recipient key;
-for one that has not migrated, "post-quantum" belongs in the migration plan
-rather than in the properties of a BWK3 token.
+A symmetric BWK5 token is protected by AES-256 and by the secrecy of its keys; a
+future quantum computer does not read it without one of those keys. What
+BWK5-HYB changes is the public-key step around it: a token sealed to a recipient
+public key cannot be decrypted from the recording alone, even years later, unless
+ML-KEM-768 falls too. For a deployment that wants that property today, seal to a
+recipient key; a symmetric token is post-quantum only in the sense that its
+symmetric layer already was, so the public-key exchange around it is what the
+migration plan has to address. BWK3 data is read through the explicit legacy
+path and can be rewritten with `bewaking migrate`.
 
 ----------------
 

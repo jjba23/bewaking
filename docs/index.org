@@ -14,10 +14,10 @@ The guide is split by topic; each document links onward where a topic continues.
 |----------+----------------|
 | [[file:installation.org][Installation and dependencies]] | Guix, Nix, container and distribution routes, the complete dependency list, and the OpenSSL wire format. |
 | [[file:tokens.org][Tokens and payloads]] | What a token is, the double-encryption and garbling pipeline, the payload fields, the token API and the flow diagrams. |
-| [[file:sealing.org][Sealed envelopes and key rotation]] | The single BWK3 format, the on-disk sealed file, authenticated metadata, reproducible sealing and key rotation. |
-| [[file:wire.org][Wire format specification]] | The normative bytes: the sealed file, the BWK3 envelope, both seals, the payload, the normative BWK5-HYB body, and the vectors that pin them. |
-| [[file:bwk5.org][BWK5: post-quantum envelopes]] | The hybrid X25519 + ML-KEM-768 envelope: key schedule, wire layout, size budget, measurements and what it does and does not protect. |
-| [[file:../resources/interop/README.org][Independent implementation]] | A Python reader that opens the BWK5-HYB vectors without the Guile code, and what its agreement does and does not prove. |
+| [[file:sealing.org][Sealed envelopes and key rotation]] | The BWK5 format, the on-disk sealed file, authenticated metadata, reproducible sealing, rotation and the legacy path. |
+| [[file:wire.org][Wire format specification]] | The normative bytes: the sealed file, the BWK5-SYM and BWK5-HYB bodies, the BWK3 legacy path, and the vectors that pin them. |
+| [[file:bwk5.org][BWK5: post-quantum envelopes]] | The symmetric and hybrid envelopes: key schedule, wire layout, size budget, measurements and what they do and do not protect. |
+| [[file:../resources/interop/README.org][Independent implementation]] | A Python reader that opens both suites' vectors without the Guile code, and what its agreement does and does not prove. |
 | [[file:cli.org][Command-line interface]] | Key generation, token, object and password commands, key sources, rotation options and exit codes. |
 | [[file:primitives.org][Cryptographic primitives]] | Base16/Base64/Base64url, HMAC-SHA256, PBKDF2, Argon2id, AES-CBC/GCM, ML-KEM-768, X25519, HKDF-SHA256 and OpenSSL interoperability. |
 | [[file:passwords.org][Passwords]] | Strength scoring and generation, plus Argon2id PHC storage and verification. |

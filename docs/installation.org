@@ -59,11 +59,13 @@ needs no new package to seal tokens and objects to a post-quantum key. The
 independent reader under =resources/interop= is test scaffolding: it needs Python
 3 and OpenSSL 3.5 or newer, and bewaking itself needs neither.
 
-The Phase 1 BWK5 primitives need libgcrypt 1.12.4 or newer for final ML-KEM
-and its KEM API; the Guix manifest pins that version. The library reports
+The BWK5-HYB primitives need libgcrypt 1.12.4 or newer for final ML-KEM and its
+KEM API; the Guix manifest pins that version. The library reports
 =bwk5-available?= false on an older libgcrypt rather than fail at run time.
-The BWK5 envelope remains a design draft. See [[file:bwk5.org][BWK5: hybrid
-post-quantum envelopes]].
+=BWK5-SYM= uses only the AES, PBKDF2 and Argon2id primitives the project already
+needed, so the default writer works on any libgcrypt this project supports.
+The BWK5 bytes are normative in [[file:wire.org][the wire format specification]];
+the reasoning is in [[file:bwk5.org][BWK5: hybrid post-quantum envelopes]].
 
 ** Development and testing dependencies
 :PROPERTIES:

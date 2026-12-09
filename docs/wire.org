@@ -334,7 +334,7 @@ with a one-byte *suite identifier*:
 
 | suite | name      | body of the envelope                                    |
 |-------+-----------+---------------------------------------------------------|
-| =0x01= | BWK5-SYM  | reserved; still a draft, not specified by this document  |
+| =0x01= | BWK5-SYM  | [[#the-bwk5-sym-body][The BWK5-SYM body]]                     |
 | =0x02= | BWK5-HYB  | [[#the-bwk5-hyb-body][The BWK5-HYB body]]                     |
 | other | reserved  | a reader MUST refuse it                                  |
 
@@ -619,16 +619,83 @@ header and a rejected suite all MUST produce one indistinguishable answer. Expir
 stays the one distinguishable case, because it is only reachable after the tag
 has proved the envelope genuine.
 
+* The BWK5-SYM body
+:PROPERTIES:
+:CUSTOM_ID: the-bwk5-sym-body
+:END:
+
+The layout is the raw body before =g3= and Base64url:
+
+#+begin_src text
+suite(1)                     = 0x01
+kdf-id(1)                    1 = PBKDF2-HMAC-SHA256, 2 = Argon2id
+[parameters(12)]             Argon2id only: m, t, p as u32be
+salt(16)
+nonce(12)
+ciphertext(n)                AES-256-GCM over the garbled inner seal
+tag(16)
+#+end_src
+
+This is the BWK3 body with a suite byte in front and the associated data widened
+to cover the whole prefix. A reader MUST refuse a =kdf-id= it does not know,
+and a body too short for the fixed fields.
+
+The outer derivation is the BWK3 one, keyed by the signing key:
+
+#+begin_src text
+kdf-id 1: k_outer = PBKDF2-HMAC-SHA256(signing-key, salt, 10000, 32)
+kdf-id 2: k_outer = Argon2id(signing-key, salt, m, t, p, 32)
+#+end_src
+
+The recorded Argon2id cost MUST be bounded before it is paid. The reference
+implementation refuses a recorded memory above 256 MiB or a pass count above
+16, the same ceilings it applies to a BWK3 body.
+
+The associated data covers the header and every body byte before the
+ciphertext:
+
+#+begin_src text
+associated data = header || suite(1) || kdf-id(1) || [m t p] || salt(16) || nonce(12)
+#+end_src
+
+The inner seal is the OpenSSL-compatible payload BWK3 used, with the BWK5
+garbling stages:
+
+#+begin_src text
+payload    = g1(plaintext)
+inner      = "Salted__" || salt(8) || AES-256-CBC(k_inner, iv, PKCS#7(payload))
+             or "Argon2id" || salt(16) || m t p
+                || AES-256-CBC(k_inner, iv, PKCS#7(payload))
+inner_text = g2(Base64(inner))
+ciphertext = AES-256-GCM(k_outer, nonce, inner_text, associated data)
+body       = g3(Base64url(suite || kdf-id || ... || ciphertext || tag))
+#+end_src
+
+The inner derivation is keyed by the *encryption key*, and the parameters it
+uses are the ones inside the inner seal, so a raw OpenSSL decrypt returns
+=g1(plaintext)= and nothing more. The inner Base64 is the standard padded
+encoding of [[#notation][Notation]], not Base64url.
+
+Opening a BWK5-SYM envelope follows [[#opening-a-bwk5-hyb-envelope][the HYB
+opening order]] with the symmetric steps: un-garble =g3=, Base64url-decode,
+check the suite, parse the prefix, assemble the associated data, derive
+=k_outer= from the signing key, check the tag, then un-garble =g2=,
+Base64-decode, derive the inner key and IV from the encryption key,
+AES-256-CBC decrypt, check the padding, un-garble =g1= and read the payload as
+UTF-8. The refusal rule is the BWK3 and HYB one: a wrong key, an altered
+prefix, an altered header and a rejected =kdf-id= all produce one answer, and
+expiry is the one distinguishable case, only after the tag.
+
 * The BWK3 legacy path
 :PROPERTIES:
 :CUSTOM_ID: the-bwk3-legacy-path
 :END:
 
-=BWK3= data stays readable, and once the one reader lands it is read only
-through an explicit entry point: =open-legacy-envelope= in the library, and
-=--format bwk3= on the command line. That entry point is issue #6; until it
-exists, =open-envelope= still reads =BWK3= exactly as it always has, and a
-recipient-key call reads =BWK5-HYB=.
+=BWK3= data stays readable, and it is read only through an explicit entry
+point: =open-legacy-envelope= in the library, and =--format bwk3= on the
+command line. =open-envelope= reads =BWK5= only and refuses =BWK3= before
+anything else is parsed. The legacy entry point is scheduled for removal in a
+later major release, after the 1.x data it serves no longer has to open.
 
 A reader MUST NOT auto-detect a version, and MUST NOT try =BWK5= and then
 =BWK3=.
@@ -649,12 +716,13 @@ history page.
 :CUSTOM_ID: vectors
 :END:
 
-There are three pinned files, and each decides a different question:
+There are four pinned files, and each decides a different question:
 
 | file                                                                         | decides                                    |
 |------------------------------------------------------------------------------+--------------------------------------------|
 | [[file:../resources/vectors/bwk3-vectors.json][bwk3-vectors.json]]             | the BWK3 pipeline, end to end              |
 | [[file:../resources/vectors/bwk5-hyb-vectors.json][bwk5-hyb-vectors.json]]         | the BWK5-HYB open path, end to end         |
+| [[file:../resources/vectors/bwk5-sym-vectors.json][bwk5-sym-vectors.json]]         | the BWK5-SYM seal and open path, end to end |
 | [[file:../resources/vectors/bwk5-primitives.json][bwk5-primitives.json]]          | the primitives BWK5 is built from          |
 
 [[file:../resources/vectors/bwk3-vectors.json][bwk3-vectors.json]] holds the
@@ -730,9 +798,31 @@ three envelopes to their recorded plaintext. It needs only Python and OpenSSL
 rather than skipping a check.
 
 That second implementation was written by the same project, so it is not the
-external review the design still asks for. Until that review is signed off, and
-until =BWK5-SYM= has vectors of its own, the =BWK5-HYB= bytes here are
+external review the design still asks for. The =BWK5-HYB= bytes here are
 normative *for what is implemented* and not yet reviewed by anyone outside.
+
+** The BWK5-SYM vectors
+:PROPERTIES:
+:CUSTOM_ID: the-bwk5-sym-vectors
+:END:
+
+[[file:../resources/vectors/bwk5-sym-vectors.json][bwk5-sym-vectors.json]] holds
+the two shared keys and three envelopes: the empty payload, a sentence, and one
+sealed under Argon2id. Each records its plaintext, its header, its derivation
+and the three values the sealer drew:
+
+| field                         | meaning                                                       |
+|-------------------------------+---------------------------------------------------------------|
+| ~encryptionKey~, ~signingKey~ | the two keys, as the text bytes this format hashes            |
+| ~kdf~, ~kdfParameters~        | the derivation for *both* layers                              |
+| ~randomDraws~                 | the inner salt, the GCM salt and the nonce, in draw order     |
+| ~header~, ~envelope~          | the expected header and bytes                                 |
+
+Unlike the hybrid file, this one pins the *seal* path as well as the open path:
+sealing is deterministic once those three draws are fixed, so a rewrite that
+changes a byte fails here. The independent reader opens every vector, including
+the Argon2id one through OpenSSL 3.2's Argon2id KDF, and refuses a tampered KDF
+identifier and a tampered Argon2id cost before it spends the cost.
 
 * Versioning
 :PROPERTIES:
@@ -767,12 +857,12 @@ that a reader of this document knows exactly how far its authority reaches:
 | item                                   | state                                                      |
 |----------------------------------------+------------------------------------------------------------|
 | =0x02=, BWK5-HYB                       | specified here, pinned by =bwk5-hyb-vectors.json=          |
+| =0x01=, BWK5-SYM                       | specified here, pinned by =bwk5-sym-vectors.json=          |
 | the hybrid key schedule and commitment | specified here, pinned by the same file                    |
 | the three garbles                     | specified here, round-tripped at every length 0 to 256     |
-| a second implementation                | =resources/interop/bwk5_open.py=, opens all three vectors   |
+| a second implementation                | =resources/interop/bwk5_open.py=, opens both suites and all six vectors |
 | an implementation by another project   | *outstanding*                                              |
 | an external cryptographic review       | *outstanding*                                              |
-| =0x01=, BWK5-SYM                       | designed, not implemented; no vectors, still a draft        |
 | the token payload under =BWK5=         | no vector; the datum serialization is not pinned            |
 | the key files, key ring and CLI        | implemented, not specified here                            |
 | =BWK3=                                 | readable, through the explicit legacy path only             |
@@ -784,6 +874,5 @@ vectors are readable. It does not show that the design is right. That is what
 the external review is for, and until it is signed off these bytes should be
 treated as stable and reviewable rather than as audited.
 
-The =BWK5-SYM= suite needs its own vectors before it can be specified here, and
-the token payload needs one envelope per token shape before the datum
+The token payload still needs one envelope per token shape before the datum
 serialization can be pinned for =BWK5= the way it is for =BWK3=.

@@ -51,15 +51,15 @@ file is two lines: a header that names the format, and the envelope.
 
 #+begin_src text
 bewaking-sealed 1
-BWK3.<key-id>.<created-at>.<expires-at>.<body>
+BWK5.<key-id>.<created-at>.<expires-at>.<body>
 #+end_src
 
 - =bewaking-sealed=: the magic word. A file without it is not a sealed file, and
   nothing will read it as one.
 - =1=: the version of the *file layout*. It is separate from the envelope's
-  =BWK3=, so either can move without the other.
-- the second line: the envelope, unchanged. It is Base16, so it cannot contain
-  whitespace: there is nothing to wrap, indent or continue.
+  =BWK5=, so either can move without the other.
+- the second line: the envelope, unchanged. Its body is Base64url, so it cannot
+  contain whitespace: there is nothing to wrap, indent or continue.
 
 The writer ends the file with exactly one newline. The reader ignores trailing
 whitespace and a missing final newline and accepts carriage returns, so an
@@ -141,7 +141,7 @@ Sealed tokens and objects are wrapped in a self-describing envelope whose header
 also carries *rotation metadata*:
 
 #+begin_src text
-BWK3.<key-id>.<created-at>.<expires-at>.<body>
+BWK5.<key-id>.<created-at>.<expires-at>.<body>
 #+end_src
 
 This page explains what the envelope is *for*. The bytes of every layer — the
@@ -149,8 +149,10 @@ body, the garble, the inner seal and the payload — are specified in
 [[file:wire.org][Wire format specification]], which is what another
 implementation would follow.
 
-- =BWK3=: the *format version tag*. It leaves room for the format to evolve,
-  and says which integrity mechanism the envelope uses.
+- =BWK5=: the *format version tag*. It leaves room for the format to evolve,
+  and says which integrity mechanism the envelope uses. The suite byte inside
+  the body says whether it was sealed with the two shared keys (=0x01=,
+  BWK5-SYM) or to a recipient key (=0x02=, BWK5-HYB).
 - =<key-id>=: a short label identifying which key sealed the data (default
   =“default”). It enables [[#key-rotation][key rotation]].
 - =<created-at>=: the Unix timestamp (seconds) at which the data was sealed.
@@ -241,7 +243,7 @@ adds a blanket “nothing older than this” policy:
 
 ;; Audit the header with no key at all; useful for tooling and log review.
 (envelope-metadata #:sealed sealed)
-;; => ((version . "BWK3") (key-id . "2026a")
+;; => ((version . "BWK5") (key-id . "2026a")
 ;;     (created-at . 1791709670) (expires-at . 1791796070))
 
 (envelope-expired? #:sealed sealed)                 ; => #f while it is live
@@ -259,13 +261,20 @@ exist for recovery and audit: they open expired data instead of refusing it.
 :CUSTOM_ID: sealing-api
 :END:
 
-| Function            | Arguments                                                                                                       | Returns                                       |
-|---------------------+-----------------------------------------------------------------------------------------------------------------+-----------------------------------------------|
-| ~seal-envelope~     | =#:plaintext=, =#:encryption-key=, =#:signing-key=, =#:key-id=, =#:created-at=, =#:expires-at=, =#:ttl-seconds=, =#:kdf=, =#:random-source= | envelope string                               |
-| ~open-envelope~     | =#:sealed=, =#:encryption-key=, =#:signing-key=, =#:keyring=, =#:enforce-expiry?=, =#:max-age-seconds=, =#:max-kdf-memory-kib=, =#:max-kdf-iterations=, =#:now= | plaintext string (raises on tamper/expiry)    |
-| ~sealed-envelope?~  | =sealed=                                                                                                        | =#t= when it is a versioned envelope          |
-| ~envelope-metadata~ | =#:sealed=                                                                                                      | alist of version/key-id/created-at/expires-at |
-| ~envelope-expired?~ | =#:sealed=, =#:now=                                                                                             | =#t= when the recorded expiry has passed      |
+| Function                  | Arguments                                                                                                       | Returns                                       |
+|---------------------------+-----------------------------------------------------------------------------------------------------------------+-----------------------------------------------|
+| ~seal-envelope~           | =#:plaintext=, =#:encryption-key=, =#:signing-key=, =#:keyring=, =#:recipient-public-key=, =#:key-id=, =#:created-at=, =#:expires-at=, =#:ttl-seconds=, =#:kdf=, =#:random-source= | BWK5 envelope string (SYM, or HYB with a recipient key) |
+| ~open-envelope~           | =#:sealed=, =#:encryption-key=, =#:signing-key=, =#:keyring=, =#:recipient-public-key=, =#:recipient-secret-key=, =#:enforce-expiry?=, =#:max-age-seconds=, =#:max-kdf-memory-kib=, =#:max-kdf-iterations=, =#:now= | plaintext string (raises on tamper/expiry)    |
+| ~open-legacy-envelope~    | the same keys and policy keywords, for a =BWK3= envelope only                                                    | plaintext string (raises on tamper/expiry)    |
+| ~reseal-envelope~         | a =BWK3= envelope, the old keys, and an optional recipient public key                                           | the same plaintext as a =BWK5= envelope       |
+| ~sealed-envelope?~        | =sealed=                                                                                                        | =#t= when it is a recognised envelope          |
+| ~envelope-metadata~       | =#:sealed=                                                                                                      | alist of version/key-id/created-at/expires-at |
+| ~envelope-expired?~       | =#:sealed=, =#:now=                                                                                             | =#t= when the recorded expiry has passed      |
+
+`open-envelope` reads the suite byte and requires the keys that suite uses: the
+two symmetric keys (or a symmetric keyring entry) for `0x01`, and both halves of
+a recipient key (or a recipient keyring entry) for `0x02`. A missing or
+wrong-shape key is refused; there is no fallback to the other suite.
 
 #+begin_src scheme
 (define sealed (seal-envelope #:plaintext "a shared secret"
@@ -365,19 +374,21 @@ data to the lifetime of the key that protects it.
 :CUSTOM_ID: one-format-one-integrity-check
 :END:
 
-BWK3 is the only envelope format bewaking writes and the only one it reads.
-There is no dual path, no auto-detection and no downgrade: the version tag is
-checked against the one known value before anything else is parsed, so a string
-carrying any other version tag is refused at the door with the same message as
-arbitrary text. A body sealed for one header does not open under another's: the
-header is part of what the tag authenticates, so relabelling an envelope breaks
-it rather than changing what it means.
+BWK5 is the only envelope format bewaking writes. It has two suites, and the
+suite byte is inside the authenticated body: `open-envelope` reads it and
+requires the keys that suite uses. There is no dual path between the suites, no
+auto-detection and no downgrade.
 
-That single path is the point: a token is opened by one code route, decode,
-verify the GCM tag, then decrypt, and a body with an unexpected number of header
-fields is malformed rather than "an older shape". The known format versions are
-exposed as ~readable-seal-format-versions~, and today that list holds exactly one
-entry.
+BWK3 is still readable, but only through `open-legacy-envelope` in the library or
+`--format bwk3` on the command line. `open-envelope` checks the version tag
+before anything else and refuses BWK3 with the same message as arbitrary text;
+the legacy reader accepts BWK3 only. A body sealed for one header does not open
+under another's: the header is part of what the tag authenticates, so relabelling
+an envelope breaks it rather than changing what it means.
+
+The known current versions are exposed as `readable-seal-format-versions`, and
+today that list holds exactly one entry, `"BWK5"`. The legacy versions are
+exposed separately as `readable-legacy-seal-format-versions`.
 
 A sealed object can also travel to a recipient key instead of to two shared
 keys. That is =BWK5-HYB=: the object is encapsulated to the recipient's X25519 +
@@ -399,10 +410,12 @@ The on-disk sealed file takes the same keys through
 way holds a =BWK5= envelope on its second line, under the same
 =bewaking-sealed 1= header.
 
-BWK3 remains the format for the symmetric path, and it is the default until the
-one reader that dispatches on the version tag lands (issue #6). It keeps this
-envelope shape and the same pipeline with two more garbling stages; the hybrid
-mode lives beside it. See
-[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]].
+BWK5-SYM is the default for the symmetric path, and it keeps the BWK3 envelope
+shape and pipeline with a suite byte, three garbling stages and the associated
+data widened over the whole body prefix. BWK5-HYB lives beside it in the same
+envelope. A 1.x deployment reads its old data with `open-legacy-envelope` or
+`--format bwk3`, and rewrites it with `reseal-envelope` or `bewaking migrate`.
+See [[file:bwk5.org][BWK5: post-quantum envelopes]] and
+[[file:wire.org][the wire format specification]].
 
 ----------------

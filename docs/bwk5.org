@@ -23,15 +23,17 @@ ships.
 - Independently implemented: a Python reader that opens the published vectors
   without the Guile code, in
   [[file:../resources/interop/README.org][resources/interop]].
-- Still open: =BWK5-SYM= and the one reader that dispatches on the version tag
-  (issue #6), and the external cryptographic review (issue #7). Until the
-  dispatch lands, the token and object pipeline writes BWK3 unless a recipient
-  key is given, and BWK3 data is read by the same pipeline it always was.
+- Implemented and pinned: =BWK5-SYM= (suite =0x01=), the one reader that
+  dispatches on the version tag, the explicit =open-legacy-envelope= /
+  =--format bwk3= path, recipient key-ring entries, =reseal-envelope=,
+  =bewaking migrate=, and =bwk5-sym-vectors.json= (2.0.0).
+- Still open: the external cryptographic review, an implementation by another
+  project, and token and sealed-file vectors under =BWK5= (issue #7).
 
-The =BWK5-HYB= bytes are normative in
-[[file:wire.org::#bwk5][the wire format specification]] as of the
-[[file:../resources/interop/README.org][independent implementation]]; the
-=BWK5-SYM= bytes below are still a proposal.
+The =BWK5-HYB= and =BWK5-SYM= bytes are normative in
+[[file:wire.org::#the-bwk5-envelope][the wire format specification]], each
+pinned by its own vector file and opened by the
+[[file:../resources/interop/README.org][independent implementation]].
 
 *What a review already changed.* An adversarial pass over the implementation,
 run before 1.3.0 was cut, found four things that are now fixed and pinned by
@@ -51,9 +53,9 @@ The document has two jobs:
 2. give the implementation an ordered plan with tests and acceptance criteria,
    so a phase is finished only when its checks pass.
 
-When BWK5 ships, the byte layouts below move into
-[[file:wire.org][the wire format specification]] and become normative. Until
-then, treat every byte here as a proposal.
+The byte layouts below moved into
+[[file:wire.org][the wire format specification]] and are normative there. This
+page keeps the reasoning, the alternatives and the measurements behind them.
 
 * The short version
 :PROPERTIES:
@@ -752,6 +754,12 @@ BWK5-SYM exists for three reasons:
 The suite is still =BWK5=, so a deployment can move from BWK3 to BWK5-SYM first,
 then adopt BWK5-HYB where the size budget allows.
 
+The implementation is =bwk5-sym-seal= / =bwk5-sym-open= in
+=(bewaking bewaking)=, and the bytes are normative in
+[[file:wire.org::#the-bwk5-sym-body][the wire format specification]].
+[[file:../resources/vectors/bwk5-sym-vectors.json][bwk5-sym-vectors.json]]
+pins the seal and open paths, and the independent reader opens it.
+
 * Keys and key ids
 :PROPERTIES:
 :CUSTOM_ID: keys-and-key-ids
@@ -1266,14 +1274,14 @@ would only invent a refusal an attacker can probe.
 
 ** Phase 4: BWK5-SYM and migration (issue #6)
 
-- [ ] Wrap the existing symmetric body with suite =0x01= and the new
+- [X] Wrap the existing symmetric body with suite =0x01= and the new
   associated-data rule.
-- [ ] Add =open-legacy-envelope= and =--format bwk3= as the only way to read
+- [X] Add =open-legacy-envelope= and =--format bwk3= as the only way to read
   BWK3. Default =open-envelope= refuses BWK3.
-- [ ] Add =bewaking migrate= and the =reseal-envelope= helper.
-- [ ] Keep the BWK3 vectors as legacy-open tests; add a test that the default
+- [X] Add =bewaking migrate= and the =reseal-envelope= helper.
+- [X] Keep the BWK3 vectors as legacy-open tests; add a test that the default
   opener refuses them.
-- [ ] Add a test that a BWK5 body cannot be opened by the BWK3 reader and the
+- [X] Add a test that a BWK5 body cannot be opened by the BWK3 reader and the
   other way round.
 
 Acceptance: old data opens only through the explicit legacy path; new data is
@@ -1281,18 +1289,19 @@ BWK5; migration reports every success and every failure; no silent fallback.
 
 ** Phase 5: docs, vectors, review, release (issue #7)
 
-- [X] Move the normative =BWK5-HYB= parts of this document into
+- [X] Move the normative =BWK5-HYB= and =BWK5-SYM= parts of this document into
   [[file:wire.org][Wire format specification]]. The vectors are
-  =resources/vectors/bwk5-hyb-vectors.json=; the file was not renamed a second
-  time, because it holds the HYB envelope and says so.
-- [ ] Update README, the documentation index, security, tokens, sealing,
+  =resources/vectors/bwk5-hyb-vectors.json= and
+  =bwk5-sym-vectors.json=; the first was not renamed a second time, because it
+  holds the HYB envelope and says so.
+- [X] Update README, the documentation index, security, tokens, sealing,
   primitives, CLI, installation and VISION.
 - [X] Write a second implementation that opens the vectors without reading the
   Guile source: [[file:../resources/interop/bwk5_open.py][resources/interop/bwk5_open.py]],
-  Python with OpenSSL 3.5 for ML-KEM and libcrypto for AES, self-checked against
-  RFC 7748 and RFC 5869 and reporting its own refusals. It opened all three
-  envelopes. What it does and does not prove is in
-  [[file:../resources/interop/README.org][its README]].
+  Python with OpenSSL 3.5 for ML-KEM and Argon2id and libcrypto for AES,
+  self-checked against RFC 7748 and RFC 5869 and reporting its own refusals. It
+  opened both suites and all six envelopes. What it does and does not prove is
+  in [[file:../resources/interop/README.org][its README]].
 - [ ] External cryptographic review. Fix every finding that is not explicitly
   accepted with a written reason.
 - [ ] Release =2.0.0=; keep 1.x security fixes for BWK3 for the stated window.
@@ -1473,3 +1482,9 @@ can disagree with one without re-reading the whole document.
   =sha256-bytes=, =bytes->base64url= and =base64url->bytes= in
   =(bewaking crypto)= and the three garble stages moved there as well. Phase 2b
   is closed except for the published vectors and the measurements.
+- 2026-12-09: Implemented =BWK5-SYM=, the one reader that dispatches on the
+  suite, the explicit =open-legacy-envelope= / =--format bwk3= path, recipient
+  key-ring entries, =reseal-envelope= and =bewaking migrate=. The suite is
+  normative in [[file:wire.org][the wire format specification]] and pinned by
+  =resources/vectors/bwk5-sym-vectors.json=; 2.0.0 releases it as the default
+  writer. The external review is still outstanding.
