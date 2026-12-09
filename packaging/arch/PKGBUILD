@@ -1,11 +1,11 @@
 # bewaking
 #
 # SPDX-License-Identifier: MIT
-# Copyright © Josep Bigorra <jjbigorra@gmail.com>
+# Copyright ?? Josep Bigorra <jjbigorra@gmail.com>
 
 # Maintainer: Josep Bigorra <jjbigorra@gmail.com>
 pkgname=bewaking
-pkgver=1.1.0
+pkgver=1.2.0
 pkgrel=1
 pkgdesc="Authentication and authorization library for Guile Scheme"
 arch=('any')

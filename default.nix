@@ -1,7 +1,7 @@
 # bewaking
 #
 # SPDX-License-Identifier: MIT
-# Copyright © Josep Bigorra <jjbigorra@gmail.com>
+# Copyright ?? Josep Bigorra <jjbigorra@gmail.com>
 
 # The package of this checkout as it stands.  It is the same derivation as the
 # `guile-bewaking' package in nixpkgs -- same phases, same layout under $out --
@@ -19,7 +19,7 @@
 
 stdenv.mkDerivation {
   pname = "guile-bewaking";
-  version = "1.1.0";
+  version = "1.2.0";
 
   src = ./.;
 
