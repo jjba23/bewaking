@@ -27,6 +27,21 @@ load path:
 guile -L ./src -L ./test -c '((@ (veritas runner) run-tests))'
 #+end_src
 
+The suite is one of two checks. The other is a reader written from the
+specification, sharing no code with this one, which opens the published
+=BWK5-HYB= vectors and checks the fingerprint, the commitment and the associated
+data; when the format changes, both have to agree before the vectors are
+re-pinned:
+
+#+begin_src shell
+python3 resources/interop/bwk5_open.py
+#+end_src
+
+That script is test scaffolding, not a runtime dependency: it needs Python 3 and
+OpenSSL 3.5 or newer for ML-KEM, and the repository itself needs neither. What it
+does and does not prove is in
+[[file:../resources/interop/README.org][resources/interop/README.org]].
+
 Current coverage includes:
 
 - token generation and lossless encode/decode round-trips,
@@ -86,6 +101,26 @@ Current coverage includes:
   altered body all produce the identical message at the library and at the
   command line, with the identical exit code, and the message names neither the
   key id nor any key material.
+- the BWK5-HYB envelope: round-trips from an empty payload to 1 MiB, the
+  unpadded Base64url body and its size budget, a flipped bit refused in each of
+  the nine body regions and in each header field, the wrong key pair, the wrong
+  public half against the right secret half, an unknown suite, a non-zero flags
+  byte, truncation, g3 applied twice and g3 skipped, expiry and max-age
+  including that a tampered envelope is refused as tampered rather than as
+  expired, and the header hardening that followed review: only canonical
+  timestamps parse, a non-integer timestamp cannot be sealed, and a key-file
+  error never quotes the line it failed on,
+- the BWK5 key files: the text round trip, the secret-at-0600 and public-at-0644
+  modes through the CLI, the halves cross-check, and a damaged file - bad magic,
+  unknown version, a missing line, a repeated line, non-hexadecimal, a short
+  key, a secret in a public-only file - refused whole rather than used in part,
+- the recipient-key mode of the token and object API and the CLI: round-trips,
+  the public-only and secret-only refusals, the refusal to mix the two key
+  modes, and the sealed-file round trip,
+- the BWK5-HYB vectors: every recorded envelope in
+  [[file:../resources/vectors/bwk5-hyb-vectors.json][resources/vectors]] is
+  opened with the recorded key pair at a fixed instant and compared with its
+  recorded plaintext, header and commitment,
 - the wire format vectors: every recorded envelope in
   [[file:../resources/vectors/bwk3-vectors.json][resources/vectors]] is
   reproduced byte for byte from its recorded inputs, opened back to its recorded

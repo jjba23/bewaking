@@ -46,6 +46,67 @@ and are obfuscation, not encryption; see
 
 ----------------
 
+
+* The BWK5-HYB envelope
+:PROPERTIES:
+:CUSTOM_ID: the-bwk5-hyb-envelope
+:END:
+
+~(bewaking bwk5)~ is the envelope those primitives were built for: seal a string
+to a recipient public key and open it with the key pair. It needs no shared
+secret, and it is what =generate-token=, =encrypt-object= and the CLI use when a
+recipient key is given.
+
+| Function                    | Arguments                                                       | Returns                                                        |
+|-----------------------------+-----------------------------------------------------------------+----------------------------------------------------------------|
+| ~bwk5-hyb-seal~             | =#:plaintext=, =#:recipient-public-key=, =#:key-id=, =#:created-at=, =#:expires-at=, =#:ttl-seconds=, =#:random-source= | the =BWK5= envelope string                                     |
+| ~bwk5-hyb-open~             | =#:sealed=, =#:recipient-public-key=, =#:recipient-secret-key=, =#:enforce-expiry?=, =#:now=, =#:max-age-seconds= | the plaintext; one refusal for every cryptographic failure     |
+| ~bwk5-fingerprint~          | a 1216-byte public key                                          | its 16-byte fingerprint                                        |
+| ~bwk5-key-id~               | a 16-byte fingerprint                                           | =pq-= plus eight bytes of it in hex                            |
+| ~bwk5-envelope?~            | any value                                                       | ~#t~ for a well-formed =BWK5= envelope                         |
+| ~bwk5-metadata~             | =#:sealed=                                                      | version, key id and stamps without a key, or ~#f~              |
+| ~bwk5-key-text~             | =#:public-key=, =#:secret-key=, =#:key-id=                      | the text of a secret key file                                  |
+| ~bwk5-public-key-text~      | =#:public-key=, =#:key-id=                                      | the text of a public key file                                  |
+| ~bwk5-parse-key-text~       | the text of a key file                                          | an alist with =key-id=, =public-key= and =secret-key=          |
+| ~bwk5-ml-kem-half-matches?~ | a public key and a secret key                                   | whether the ML-KEM halves belong together                      |
+
+#+begin_src scheme
+(use-modules (rnrs bytevectors) (bewaking bwk5) (bewaking crypto))
+
+(define-values (public-key secret-key) (bwk5-hybrid-keypair))
+
+(define sealed (bwk5-hyb-seal #:plaintext "a secret"
+                              #:recipient-public-key public-key
+                              #:ttl-seconds (* 24 3600)))
+
+(bwk5-hyb-open #:sealed sealed
+               #:recipient-public-key public-key
+               #:recipient-secret-key secret-key)
+;; => "a secret"
+
+(bwk5-metadata #:sealed sealed)
+;; => ((version . "BWK5") (key-id . "pq-...") (created-at . 1...) (expires-at . 1...))
+#+end_src
+
+The key files are text, so they survive a copy-paste, a backup and a diff:
+
+#+begin_src text
+bewaking-bwk5-key 1
+key-id pq-9f2c1a7b4e0d3c58
+public <2432 lowercase hex characters>
+secret <4864 lowercase hex characters>
+#+end_src
+
+~bwk5-key-text~ refuses to write a pair whose halves disagree, and
+~bwk5-ml-kem-half-matches?~ checks the ML-KEM half properly: FIPS 203 lays a
+decapsulation key out as =dkPKE || ek || H(ek) || z=, so the encapsulation key
+can be read out of it instead of trusted. The X25519 half cannot be re-derived
+without an RFC 7748 ladder, which is why =key inspect= reports it as unverified
+rather than claiming it. The file format, the key schedule and the byte layout
+are specified normatively in [[file:wire.org::#the-bwk5-envelope][the wire format
+specification]], and the other side of the contract is a Python reader that opens
+the published vectors: [[file:../resources/interop/README.org][resources/interop]].
+
 * Native cryptography
 :PROPERTIES:
 :CUSTOM_ID: native-cryptography

@@ -54,6 +54,11 @@ independent check is the second implementation in Phase 5 of the design, not
 this file.  A change to the body layout, the key schedule or the associated data
 becomes a failure here first.
 
+The interface has two sides, and this file is the handover between them: a
+reader written from the specification, sharing no code with this implementation,
+opens these envelopes and checks the fingerprint, the commitment and the
+associated data. See [[file:../interop/README.org][resources/interop]].
+
 The file is written by =generate-bwk5-hyb-vectors.scm=, which prints a fresh key
 pair and three fresh envelopes and refuses to print one that does not open:
 

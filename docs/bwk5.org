@@ -17,9 +17,9 @@ ships.
 
 - Implemented and released: the Phase 1 primitives, the three garbling stages
   and the =BWK5-HYB= envelope (1.2.0).
-- Implemented and on trunk: the recipient-key mode of the token and object API,
+- Implemented and released: the recipient-key mode of the token and object API,
   the text key files, =keygen --pq=, =key inspect= and the two recipient-key CLI
-  flags.
+  flags (1.3.0).
 - Independently implemented: a Python reader that opens the published vectors
   without the Guile code, in
   [[file:../resources/interop/README.org][resources/interop]].
@@ -32,6 +32,17 @@ The =BWK5-HYB= bytes are normative in
 [[file:wire.org::#bwk5][the wire format specification]] as of the
 [[file:../resources/interop/README.org][independent implementation]]; the
 =BWK5-SYM= bytes below are still a proposal.
+
+*What a review already changed.* An adversarial pass over the implementation,
+run before 1.3.0 was cut, found four things that are now fixed and pinned by
+tests: a malformed key file quoted the offending line, which could print a key
+half into a log; the opener authenticated a header it re-serialised, so =+1000=,
+=01000= and =1000= were three spellings of one envelope that all opened; sealing
+accepted a non-integer timestamp and wrote an envelope nobody could parse again;
+and =object open= did not forward the recipient key it had resolved. The first
+two are the kind of finding that only an outside reader produces, which is the
+argument for the second implementation and the external review being part of this
+plan rather than an afterthought.
 
 The document has two jobs:
 
@@ -72,6 +83,47 @@ which is two thirds of the hexadecimal size BWK3 uses. The existing
 =string-garble= is the first stage; two more stages are defined in
 [[#layered-garbling][Layered garbling]]. All three stay obfuscation, not
 cryptography.
+
+
+* Why this is built the way it is
+:PROPERTIES:
+:CUSTOM_ID: why-it-is-trusted
+:END:
+
+A post-quantum envelope is only worth having if its weak points are the ones you
+can name. These are the decisions, and what each one buys:
+
+| Decision                                        | What it buys                                                                 |
+|-------------------------------------------------+-------------------------------------------------------------------------------|
+| Hybrid =ML-KEM-768 || X25519=, mixed by HKDF       | the envelope needs *both* halves broken; a new classical break of ML-KEM and a quantum break of X25519 each leave the other standing |
+| The concatenation is never a key                 | no direct use of un-mixed key material; the order is ML-KEM first, per RFC 10024 |
+| A transcript over header, fingerprint and KEM material | a body moved under another header, key id, expiry or recipient derives different keys and fails |
+| A 16-byte key commitment, checked in constant time | AES-GCM is not key-committing; an envelope commits to exactly one recipient key |
+| No plaintext before the outer tag                | a wrong key, an altered body and a wrong header all fail before a byte is decrypted |
+| One refusal message                              | an attacker who probes learns nothing from *how* it failed; expiry is the only distinguishable answer, because reaching it already required opening the envelope |
+| Unpadded Base64url, canonical only               | two thirds of the Base16 size, no escaping anywhere, and one byte string has one spelling |
+| Published vectors and a second implementation    | the format is specified well enough that a reader with no access to this code opens the same bytes |
+
+The evidence, rather than the adjectives:
+
+- The suite pins the envelope with 21 tests and 101 assertions of its own:
+  round-trips from an empty payload to 1 MiB, the size budget, a flipped bit
+  refused in every body region and every header field, the wrong key pair, the
+  wrong public half, unknown suite, bad flags, truncation, a missing or doubled
+  garble stage, expiry, and the header canonicalisation added after review.
+- [[file:../resources/interop/README.org][A Python reader]], written from the
+  specification, opens all three published vectors and checks the fingerprint,
+  the commitment and the associated data. It shares no code with the Guile
+  implementation and self-checks against RFC 7748 and RFC 5869.
+- [[#measurements][Measurements]]: seal and open are under a millisecond on an
+  ordinary laptop, so nothing here argues for keeping the hybrid off a request
+  path. Size, not speed, is what keeps it out of cookies.
+
+What that evidence does *not* establish is that the design is right. That is the
+external review's job, and until it is signed off this format is
+*stable and reviewable*, not *audited*. The [[#security-considerations][limits]]
+are listed in full below; read them before choosing this envelope for a threat
+model that needs sender authentication or forward secrecy.
 
 * Why post-quantum
 :PROPERTIES:

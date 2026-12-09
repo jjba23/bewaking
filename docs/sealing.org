@@ -379,11 +379,30 @@ fields is malformed rather than "an older shape". The known format versions are
 exposed as ~readable-seal-format-versions~, and today that list holds exactly one
 entry.
 
-A successor, BWK5, is in design. It keeps this envelope shape and the same
-pipeline with two more garbling stages, adds a suite byte and a hybrid
-X25519 + ML-KEM-768 mode, and keeps
-BWK3 readable only through an explicit legacy path during migration. Until
-then, BWK3 remains the only format. See
-[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]] (design draft).
+A sealed object can also travel to a recipient key instead of to two shared
+keys. That is =BWK5-HYB=: the object is encapsulated to the recipient's X25519 +
+ML-KEM-768 public key, mixed with HKDF-SHA256, and sealed with the same AES-256
+pipeline inside a =BWK5= envelope.
+
+#+begin_src scheme
+;; Sealing needs only the public half; opening needs both halves.
+(define sealed (encrypt-object #:payload '((db-password . "hunter2"))
+                              #:recipient-public-key public-key))
+
+(decrypt-object #:object sealed
+                #:recipient-public-key public-key
+                #:recipient-secret-key secret-key)
+#+end_src
+
+The on-disk sealed file takes the same keys through
+=--recipient-public-key-file= and =--recipient-key-file=, and a file written that
+way holds a =BWK5= envelope on its second line, under the same
+=bewaking-sealed 1= header.
+
+BWK3 remains the format for the symmetric path, and it is the default until the
+one reader that dispatches on the version tag lands (issue #6). It keeps this
+envelope shape and the same pipeline with two more garbling stages; the hybrid
+mode lives beside it. See
+[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]].
 
 ----------------
