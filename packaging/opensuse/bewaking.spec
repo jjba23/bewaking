@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        2.0.0
+Version:        2.0.1
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,15 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Wed Dec 09 2026 Josep Bigorra <jjbigorra@gmail.com> - 2.0.1
+- Security fixes, a reproducible benchmark and a clearer README.
+  - Security: the Argon2id cost recorded by the inner seal is bounded before it is paid, at both the outer envelope and the inner payload, so a crafted body cannot ask the reader for the 4 GiB the primitive would accept.
+  - Security: the hybrid opener checks the stored inner IV against the derived one, as the wire format requires; a key id with a control character is refused so a header cannot smuggle a line into a log.
+  - CLI: --encryption-key, --signing-key and --token warn that they expose the secret to the process list and name the file and environment forms. A file or environment secret produces no warning.
+  - Benchmark: benchmark/benchmark.scm measures both suites, Argon2id, the token pipeline and key generation, prints its environment, and benchmark/results.org records a run. maak benchmark runs it.
+  - Documentation: the README now leads with the library's purpose, status and security properties; the logo is subtler; the safety, CLI and measurements pages cover the new bounds and the benchmark.
+  - No format change: BWK5 remains the default writer, BWK3 remains readable through open-legacy-envelope and --format bwk3.
+  The external cryptographic review in issue #7 is still outstanding.
 * Wed Dec 09 2026 Josep Bigorra <jjbigorra@gmail.com> - 2.0.0
 - BWK5 is the default writer and the only format the default reader accepts.
   - Tokens and objects are sealed with BWK5-SYM unless a recipient public key is given, which seals BWK5-HYB.
