@@ -12,11 +12,16 @@
 :END:
 
 This document specifies the bytes bewaking writes and reads: the sealed file,
-the =BWK3= envelope, the authenticated body, the garbled inner seal, and the
-payload the two seals carry. It is normative. Where it and the code disagree,
-that is a bug in one of them, and the vectors in
-[[file:../resources/vectors/bwk3-vectors.json][resources/vectors]] are what
-decide.
+the =BWK5= envelope with its =0x02= hybrid body, the =BWK3= envelope kept for
+old data, and the layers each of them carries. It is normative. Where it and
+the code disagree, that is a bug in one of them, and the vectors in
+[[file:../resources/vectors/][resources/vectors]] are what decide.
+
+The document has two halves. The first specifies =BWK3=, which stays here
+because 1.x data is in it and because it is still readable through the explicit
+legacy path at the end. The second specifies =BWK5= and its suite =0x02=,
+=BWK5-HYB=. Suite =0x01=, =BWK5-SYM=, is still a draft with no vectors of its
+own and is not specified here.
 
 The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
@@ -38,6 +43,11 @@ vectors, so an implementation can interoperate without porting Guile's ~write~.
   of four, one line, no whitespace (RFC 4648, section 4). The encoding is
   canonical: the bits a padded group leaves unused MUST be zero, so a given byte
   string has exactly one encoding and a reader rejects the others.
+- *Base64url*: the unpadded alphabet ~A-Za-z0-9-_~, one line, no whitespace
+  (RFC 4648, section 5). The encoding is canonical in the same sense: no padding
+  character, and the bits a final partial group leaves unused MUST be zero. The
+  BWK5 body is the only user; [[#bwk5-body-encoding][BWK5 body encoding]] gives
+  the rules a reader enforces.
 - A *key* is a string. Its bytes are its UTF-8 encoding, and every derivation
   below takes those bytes as the password. The example keys are ASCII, so their
   bytes are the characters.
@@ -58,7 +68,7 @@ bewaking-sealed 1
 
 - the header is the literal ASCII line =bewaking-sealed 1=: the magic word, one
   space, and the *file format version* =1=;
-- the second line is one whole envelope (the next section);
+- the second line is one whole envelope (the next sections);
 - a writer MUST end the file with exactly one newline after the envelope.
 
 A reader MUST accept a file whose final newline is missing, whose lines end in a
@@ -68,7 +78,7 @@ header line and one body line: a bare envelope, a plaintext datum, an unknown
 file version, a header with no body, leading blank lines and trailing junk are
 all errors. A reader MUST NOT fall back to another shape.
 
-* The envelope
+* The BWK3 envelope
 :PROPERTIES:
 :CUSTOM_ID: the-envelope
 :END:
@@ -98,7 +108,7 @@ the associated data of the body's cipher, so the header is covered by the same
 tag as the ciphertext. A reader MUST authenticate the header bytes as they
 appear in the envelope it was given, never a re-rendering it built itself.
 
-* Layer 1: the authenticated body
+* BWK3 layer 1: the authenticated body
 :PROPERTIES:
 :CUSTOM_ID: layer-1-the-authenticated-body
 :END:
@@ -130,7 +140,7 @@ seal (next section), which is ASCII, so it needs no padding.
 Salt and nonce MUST be fresh random bytes for every envelope. A nonce MUST never
 repeat under one key; a repeat is the one mistake that breaks AES-GCM outright.
 
-* Layer 2: the garbled inner seal
+* BWK3 layer 2: the garbled inner seal
 :PROPERTIES:
 :CUSTOM_ID: layer-2-the-garbled-inner-seal
 :END:
@@ -152,7 +162,7 @@ the garbled string and concatenates them in the original order.
 The inner seal is Base64, so it is ASCII: characters and bytes are the same
 thing here, and an implementation MAY operate on bytes throughout.
 
-* Layer 3: the inner seal
+* BWK3 layer 3: the inner seal
 :PROPERTIES:
 :CUSTOM_ID: layer-3-the-inner-seal
 :END:
@@ -187,7 +197,7 @@ least one padding byte — even for an empty payload.
 The *encryption* key is used here and the *signing* key above; the two MUST be
 different values, because a reader of one layer must not learn the other.
 
-* Layer 4: the payload
+* BWK3 layer 4: the payload
 :PROPERTIES:
 :CUSTOM_ID: layer-4-the-payload
 :END:
@@ -245,7 +255,7 @@ The envelope's =expires-at= and the payload's ~token-expires-at~ are different
 things: the first says when the *envelope* may no longer be opened, the second
 when the *token* is stale. A token may carry both, one or neither.
 
-* Opening
+* Opening a BWK3 envelope
 :PROPERTIES:
 :CUSTOM_ID: opening
 :END:
@@ -279,14 +289,377 @@ Two behavioural requirements go with the format:
   the envelope genuine, and an operator needs to know that live data merely went
   stale.
 
+* The BWK5 envelope
+:PROPERTIES:
+:CUSTOM_ID: the-bwk5-envelope
+:END:
+
+#+begin_src text
+BWK5.<key-id>.<created-at>.<expires-at>.<body>
+#+end_src
+
+An envelope is ASCII text with exactly five dot-separated fields. A reader MUST
+establish that shape before it parses anything else.
+
+- =BWK5=, the *envelope format version*. A reader MUST reject any other tag
+  before the rest is parsed. The version is not negotiated and there is no
+  fallback to =BWK3=: the two versions are opened by different entry points
+  (see [[#the-bwk3-legacy-path][the BWK3 legacy path]]).
+- =<key-id>=, a non-empty label of at most 128 bytes with no dot and no
+  whitespace, naming the recipient key. It is not secret. The body carries the
+  fingerprint that binds the key, so a reader MUST NOT treat the label as trust.
+- =<created-at>= and =<expires-at>=, timestamps in the shape
+  [[#notation][Notation]] gives, with =-= meaning the envelope never expires.
+- =<body>=, the raw body after one garble and Base64url, below.
+
+The *header* is the four text fields before the body, joined by their dots and
+including them, for example =BWK5.pq-2026a.1800000000.-=. Its ASCII bytes open
+the transcript, so the header is authenticated by the same tag as the
+ciphertext.
+
+The body is
+
+#+begin_src text
+body = g3(Base64url(raw body))
+#+end_src
+
+The Base64url alphabet contains no dot, so splitting the envelope on ~.~ is
+unambiguous: the four dots are the four separators, and the body contains none.
+The header is not garbled: it stays readable for rotation and audit, and a
+reader MUST authenticate the header bytes as they appear in the envelope it was
+given, never a re-rendering.
+
+After =g3= is removed and the body is Base64url-decoded, the raw body starts
+with a one-byte *suite identifier*:
+
+| suite | name      | body of the envelope                                    |
+|-------+-----------+---------------------------------------------------------|
+| =0x01= | BWK5-SYM  | reserved; still a draft, not specified by this document  |
+| =0x02= | BWK5-HYB  | [[#the-bwk5-hyb-body][The BWK5-HYB body]]                     |
+| other | reserved  | a reader MUST refuse it                                  |
+
+The suite byte is inside the authenticated prefix, so an attacker cannot rewrite
+it without breaking the tag, and there is no downgrade path from =0x02= to
+=0x01=. A reader that does not know a suite MUST refuse the envelope; it MUST
+NOT guess, retry, or fall back to another suite or another envelope version.
+
+** BWK5 body encoding
+:PROPERTIES:
+:CUSTOM_ID: bwk5-body-encoding
+:END:
+
+The raw body is written in *unpadded Base64url* (RFC 4648, section 5): the
+alphabet ~A-Za-z0-9-_~, no padding character, one line, no whitespace. Base16
+would spend two characters on every byte where Base64url spends four on every
+three, and the bytes are fixed by the suite, so the encoding is the only lever
+on envelope size that touches no cryptographic decision.
+
+The encoding is canonical: a reader MUST reject everything else.
+
+- a padding character ~=~ MUST be refused;
+- a character outside the alphabet MUST be refused, including ~+~ and ~/~;
+- a length of 1 modulo 4 MUST be refused;
+- a final symbol whose unused low bits are not zero MUST be refused.
+
+One byte string then has exactly one envelope spelling. That is what makes a
+"is this the token I issued?" comparison trustworthy, and it is why a re-encode
+comparison is a sufficient check for all four rules at once.
+
+Base64url is case-sensitive. A carrier that folds case - a DNS label, a proxy
+normalising a header - breaks the envelope, the tag then fails, and the envelope
+is refused: loud, not silent. A deployment behind such a carrier needs a
+different suite or envelope version with Base32, never a relaxed decoder.
+
+* The BWK5-HYB body
+:PROPERTIES:
+:CUSTOM_ID: the-bwk5-hyb-body
+:END:
+
+The layout is the raw body before =g3= and Base64url:
+
+#+begin_src text
+suite(1)                     = 0x02
+flags(1)                     = 0x00, reserved, MUST be zero
+fingerprint(16)              SHA-256(recipient public key)[0 .. 16)
+mlkem_ciphertext(1088)       FIPS 203 ML-KEM-768 ciphertext
+x25519_ephemeral_public(32)  the sender's per-envelope X25519 public key
+commitment(16)               the key commitment of the key schedule
+nonce(12)                    fresh random, never derived from the payload
+ciphertext(n)                AES-256-GCM over the garbled inner seal
+tag(16)                      AES-256-GCM tag
+#+end_src
+
+The fixed prefix is 1166 bytes and the tag adds 16, so a body MUST be at least
+1182 bytes and every field MUST be read at the offsets above. A reader MUST
+refuse a non-zero =flags= byte, an unknown suite, and any length that cannot
+hold the fixed fields.
+
+| object                    | bytes | composition                                                  |
+|---------------------------+-------+--------------------------------------------------------------|
+| hybrid public key         |  1216 | ml-kem encapsulation key (1184), then x25519 public key (32)  |
+| hybrid secret key         |  2432 | ml-kem decapsulation key (2400), then x25519 secret key (32)  |
+| per-envelope KEM material |  1120 | mlkem_ciphertext (1088), then x25519_ephemeral_public (32)    |
+| shared secret             |    64 | ss_mlkem (32), then ss_x25519 (32)                            |
+
+- *fingerprint* binds the key id to the key. It MUST equal the first 16 bytes of
+  SHA-256 over the 1216-byte hybrid public key, so a reader can refuse a key
+  ring entry that does not match the envelope before it decapsulates.
+- *mlkem_ciphertext* MUST be a 1088-byte ML-KEM-768 ciphertext for the
+  recipient's static encapsulation key; *x25519_ephemeral_public* MUST be the
+  32-byte public key of a fresh sender key pair.
+- *commitment* MUST be the value the [[#the-bwk5-hyb-key-schedule][key schedule]]
+  produces, and a reader MUST compare it in constant time before it decrypts.
+- *nonce* MUST be 12 fresh random bytes. The AEAD key is fresh for every
+  envelope, so a repeated nonce does not repeat a key, but it MUST still be
+  drawn fresh and MUST NOT be derived from the payload or the timestamp.
+- *ciphertext* is AES-256-GCM over the ASCII inner seal text, and *tag* is its
+  16-byte tag. The GCM plaintext is ASCII, so the garble stays a string
+  operation; the ciphertext is binary.
+
+The shared secret is =ss_mlkem || ss_x25519= and *ML-KEM is first*, the order
+RFC 10024 uses. A reader MUST refuse an all-zero X25519 shared secret: a
+low-order public key can produce it, and accepting it erases the classical half.
+A sealer MUST check that the encapsulation key is canonical (FIPS 203, section
+7.2) before encapsulating to it; a non-canonical key decapsulates to a
+pseudorandom secret rather than an error, so the check belongs at the edge that
+can still refuse.
+
+* The BWK5-HYB key schedule
+:PROPERTIES:
+:CUSTOM_ID: the-bwk5-hyb-key-schedule
+:END:
+
+Let =header= be the ASCII header bytes of
+[[#the-bwk5-envelope][the envelope]]. The transcript is
+
+#+begin_src text
+transcript = header
+             || suite(1) || flags(1) || fingerprint(16)
+             || mlkem_ciphertext(1088) || x25519_ephemeral_public(32)
+#+end_src
+
+The labels are ASCII with no trailing NUL, and HKDF is RFC 5869 with SHA-256.
+
+#+begin_src text
+salt     = SHA-256("bewaking/BWK5/HYB/v1/salt"
+                   || mlkem_ciphertext || x25519_ephemeral_public)
+prk      = HKDF-Extract(salt, ss_mlkem || ss_x25519)
+okm      = HKDF-Expand(prk, "bewaking/BWK5/HYB/v1/keys" || transcript, 80)
+k_inner  = okm[0 .. 32)
+iv_inner = okm[32 .. 48)
+k_outer  = okm[48 .. 80)
+
+k_commit   = HKDF-Expand(prk, "bewaking/BWK5/HYB/v1/commit" || transcript, 32)
+commitment = HMAC-SHA256(k_commit, transcript)[0 .. 16)
+#+end_src
+
+The two =HKDF-Expand= calls share one =prk= and differ in their label, so
+knowing one output does not reveal the other. The salt covers the KEM material
+and not the header, so the derivation does not depend on data the reader has not
+yet authenticated; the transcript, which does include the header, is bound
+through both Expand calls and through the commitment.
+
+The commitment is what makes the envelope *committing* to one recipient key.
+AES-GCM alone is not key-committing: in principle a ciphertext can authenticate
+under more than one key, and a hybrid KEM adds more key material and more ways
+for that to matter. A 16-byte commitment over the transcript under a key derived
+from the same shared secret makes a multi-key envelope a 2^-128 event, costs 16
+raw bytes, and gives the opener a uniform refusal before it decrypts anything.
+
+* The BWK5 associated data
+:PROPERTIES:
+:CUSTOM_ID: the-bwk5-associated-data
+:END:
+
+#+begin_src text
+associated data = the envelope header bytes
+                || every body byte before the ciphertext
+                = transcript || commitment || nonce
+#+end_src
+
+For =BWK5-HYB= that is the suite, the flags, the fingerprint, the ML-KEM
+ciphertext, the X25519 ephemeral public key, the commitment and the nonce. The
+tag therefore authenticates the whole prefix, not just the ciphertext: an
+envelope moved under a different header, key id, expiry, recipient key or nonce
+fails.
+
+A reader MUST assemble the associated data from the bytes it decoded, after
+removing =g3= and Base64url, and MUST use them as they appear rather than in a
+re-encoding it produced. It MUST use the commitment field it read.
+
+* The BWK5 inner seal
+:PROPERTIES:
+:CUSTOM_ID: the-bwk5-inner-seal
+:END:
+
+#+begin_src text
+payload    = g1(plaintext)
+inner      = "BWK5i" || version(1) = 0x01 || iv(16)
+             || AES-256-CBC(k_inner, iv, PKCS#7(utf8(payload)))
+inner_text = g2(Base64(inner))
+ciphertext = AES-256-GCM(k_outer, nonce, inner_text, associated data)
+body       = g3(Base64url(suite || flags || ... || ciphertext || tag))
+#+end_src
+
+- =inner= is 22 bytes of prefix followed by the CBC ciphertext; the Base64 of
+  it is the standard padded encoding of [[#notation][Notation]], canonical, and
+  a reader MUST decode it with the alphabet and the padding rules of that
+  section, not the Base64url ones.
+- The magic =BWK5i= and the inner version byte are a format check, not a
+  security boundary: the outer tag already authenticates them. A reader MUST
+  refuse another magic or another version byte.
+- The *iv* field MUST hold =iv_inner=. The vector set satisfies that equality,
+  so a reader MAY recompute =iv_inner= and refuse a mismatch; storing the IV as
+  well makes the inner format self-describing and lets a future inner version
+  change the derivation without guessing.
+- PKCS#7 padding MUST be checked. The outer tag has already proved authenticity,
+  so a padding failure is an implementation error or a wrong key, never an
+  attacker-controlled oracle.
+- The payload is text. The opener MUST decode it as UTF-8 and un-garble it over
+  *characters*; a byte-wise inverse recovers the wrong string as soon as the
+  text is not ASCII.
+
+The design document at [[file:bwk5.org::#bwk5-hyb-body][the inner seal for HYB]]
+still writes this layer as =g1(Base64(write(datum)))=. The shipped envelopes and
+the pinned vectors carry no Base64 here: the CBC plaintext is the plaintext
+itself with its halves reversed. The vectors decide, and a reader built from the
+sentence alone refuses every one of them. See
+[[file:../resources/interop/README.org][the interoperability note]].
+
+* BWK5 layered garbling
+:PROPERTIES:
+:CUSTOM_ID: the-bwk5-layered-garbling
+:END:
+
+BWK5 garbles three layers, each with a different reversible permutation. Every
+transform preserves length and characters, so Base64 stays Base64 and Base64url
+stays Base64url. Garbling a string ~s~ of ~n~ characters:
+
+#+begin_src text
+g1:  mid  = floor(n / 2)
+     first = s[0 .. mid)          second = s[mid .. n)
+     g1(s) = reverse(second) || reverse(first)
+
+g2:  n1 = floor(n / 3)            n2 = floor((n - n1) / 2)
+     n3 = n - n1 - n2
+     p1 = s[0 .. n1)   p2 = s[n1 .. n1+n2)   p3 = s[n1+n2 .. n)
+     g2(s) = reverse(p3) || reverse(p1) || reverse(p2)
+
+g3:  n1 = floor(n / 4)            n2 = floor((n - n1) / 3)
+     n3 = floor((n - n1 - n2) / 2)  n4 = n - n1 - n2 - n3
+     p1 = s[0 .. n1)   p2 = s[n1 .. n1+n2)
+     p3 = s[n1+n2 .. n1+n2+n3)      p4 = s[n1+n2+n3 .. n)
+     g3(s) = reverse(p4) || reverse(p2) || reverse(p1) || reverse(p3)
+#+end_src
+
+=g1= is its own inverse. =g2= and =g3= are not, and each inverse reads its part
+lengths back from ~n~:
+
+#+begin_src text
+u2(t) = reverse(q2) || reverse(q3) || reverse(q1)
+        q1 = t[0 .. n3)    q2 = t[n3 .. n3+n1)    q3 = t[n3+n1 .. n)
+
+u3(t) = reverse(q3) || reverse(q2) || reverse(q4) || reverse(q1)
+        q1 = t[0 .. n4)    q2 = t[n4 .. n4+n2)
+        q3 = t[n4+n2 .. n4+n2+n1)                q4 = t[n4+n2+n1 .. n)
+#+end_src
+
+with the =n1 .. n4= of the matching garble. Each is defined at every length,
+including 0: at lengths 0 to 2 they are the identity or a swap, and the
+non-involution property starts at length 3.
+
+| stage | applied to                    | when                          |
+|-------+-------------------------------+-------------------------------|
+| =g1=  | the plaintext                 | before the inner AES-256-CBC  |
+| =g2=  | =Base64(inner seal)=          | before the outer AES-256-GCM  |
+| =g3=  | =Base64url(raw body)=         | last, before the envelope dot |
+
+The transforms count *characters*, not bytes. For the two Base64 layers the text
+is ASCII and the distinction does not arise; for the payload it does, and the
+non-ASCII vector in the pinned set is what pins it. A reader MUST implement the
+inverse of the stage it is undoing: a skipped or doubled stage MUST NOT open,
+and it cannot, because the layer that follows still has to decode.
+
+These are fixed, public, reversible permutations. They add no key and no
+cryptographic strength; the KEM and the AEAD are the security boundary. A reader
+who can ungarble =g1= can ungarble =g2= and =g3=. They are obfuscation, and MUST
+NOT be described as encryption.
+
+* Opening a BWK5-HYB envelope
+:PROPERTIES:
+:CUSTOM_ID: opening-a-bwk5-hyb-envelope
+:END:
+
+A reader MUST, in this order:
+
+1. reject anything that is not a well-formed =BWK5= envelope;
+2. un-garble =g3= with =u3= and Base64url-decode the body canonically; read the
+   suite and refuse anything but =0x02=, then read the flags and refuse a
+   non-zero byte, then refuse a body too short for the fixed fields;
+3. resolve the key id to a recipient key pair and compare the body's fingerprint
+   with SHA-256 of that public key, in constant time;
+4. decapsulate ML-KEM-768 with the 2400-byte decapsulation key and compute
+   X25519 with the 32-byte secret key and the ephemeral public key, refusing an
+   all-zero X25519 result, then concatenate ML-KEM first;
+5. derive =k_inner=, =iv_inner=, =k_outer= and =k_commit=, recompute the
+   commitment, and compare it in constant time with the field it read - before
+   any decryption;
+6. AES-256-GCM decrypt with the associated data of
+   [[#the-bwk5-associated-data][the associated data rule]]; no plaintext exists
+   before the tag verifies;
+7. un-garble =g2=, Base64-decode, check the =BWK5i= magic and the inner version,
+   AES-256-CBC decrypt with =k_inner= and the stored IV, check the PKCS#7
+   padding, un-garble =g1= and read the payload;
+8. only after the tag verifies, enforce the expiry.
+
+The refusal rule of [[#opening][opening a BWK3 envelope]] applies unchanged, and
+has more cases: an unknown key id, a missing key, a retired key, a wrong secret
+key, a fingerprint mismatch, a bad commitment, an altered ciphertext, an altered
+header and a rejected suite all MUST produce one indistinguishable answer. Expiry
+stays the one distinguishable case, because it is only reachable after the tag
+has proved the envelope genuine.
+
+* The BWK3 legacy path
+:PROPERTIES:
+:CUSTOM_ID: the-bwk3-legacy-path
+:END:
+
+=BWK3= data stays readable, and once the one reader lands it is read only
+through an explicit entry point: =open-legacy-envelope= in the library, and
+=--format bwk3= on the command line. That entry point is issue #6; until it
+exists, =open-envelope= still reads =BWK3= exactly as it always has, and a
+recipient-key call reads =BWK5-HYB=.
+
+A reader MUST NOT auto-detect a version, and MUST NOT try =BWK5= and then
+=BWK3=.
+
+- A =BWK5= envelope given to the legacy reader fails as arbitrary text, because
+  the legacy reader verifies its own tag with its own keys.
+- A =BWK3= envelope given to the =BWK5= reader fails the version check before
+  anything else is parsed.
+- Neither direction is a downgrade path, and a failure in either MUST NOT be
+  retried against the other version.
+
+The sections that specify =BWK3= above stay in force for as long as 1.x data
+must open, which is why they remain in this document rather than moving to a
+history page.
+
 * Vectors
 :PROPERTIES:
 :CUSTOM_ID: vectors
 :END:
 
+There are three pinned files, and each decides a different question:
+
+| file                                                                         | decides                                    |
+|------------------------------------------------------------------------------+--------------------------------------------|
+| [[file:../resources/vectors/bwk3-vectors.json][bwk3-vectors.json]]             | the BWK3 pipeline, end to end              |
+| [[file:../resources/vectors/bwk5-hyb-vectors.json][bwk5-hyb-vectors.json]]         | the BWK5-HYB open path, end to end         |
+| [[file:../resources/vectors/bwk5-primitives.json][bwk5-primitives.json]]          | the primitives BWK5 is built from          |
+
 [[file:../resources/vectors/bwk3-vectors.json][bwk3-vectors.json]] holds the
-known-answer vectors, in JSON so that any language can read them. The file
-records its own licence (=MIT=, the same as the code), so a copy taken into
+known-answer vectors for BWK3, in JSON so that any language can read them. The
+file records its own licence (=MIT=, the same as the code), so a copy taken into
 another project carries its terms with it:
 
 | group         | what it pins                                                    |
@@ -330,59 +703,87 @@ checks them on every run (~maak test~, see
 [[file:development.org::#testing][Testing]]); a change to the pipeline that
 leaves a vector unmatched fails there.
 
+** The BWK5-HYB vectors
+:PROPERTIES:
+:CUSTOM_ID: the-bwk5-hyb-vectors
+:END:
+
+[[file:../resources/vectors/bwk5-hyb-vectors.json][bwk5-hyb-vectors.json]]
+holds one fixed recipient key pair and three envelopes sealed to it, each with
+the plaintext it must give back:
+
+| field            | meaning                                                             |
+|------------------+---------------------------------------------------------------------|
+| ~key~            | the 1216-byte public key, the 2432-byte secret key, their fingerprint, and the =pq-= key id derived from it |
+| ~envelopes~      | the envelope string, its plaintext, its stamps, and ~commitmentHex~, bytes 1138 to 1154 of the raw body |
+
+Sealing is randomised - ML-KEM encapsulation and X25519 draw their own
+randomness - so the file records envelopes rather than a recipe. That means the
+vectors pin the *open* path only: they cannot check that a sealer draws fresh
+values, and they were produced by the implementation they test.
+
+[[file:../resources/interop/README.org][The interoperability note]] records the
+second implementation, =resources/interop/bwk5_open.py=, which was written from
+this document and from the design, without the Guile source, and which opens all
+three envelopes to their recorded plaintext. It needs only Python and OpenSSL
+3.5. Its verdict is the conformance test for this section, and it fails loudly
+rather than skipping a check.
+
+That second implementation was written by the same project, so it is not the
+external review the design still asks for. Until that review is signed off, and
+until =BWK5-SYM= has vectors of its own, the =BWK5-HYB= bytes here are
+normative *for what is implemented* and not yet reviewed by anyone outside.
+
 * Versioning
 :PROPERTIES:
 :CUSTOM_ID: versioning
 :END:
 
-There are three versions, and they move independently:
+There are five versions, and they move independently:
 
-- the envelope tag =BWK3=, which announces the integrity mechanism;
-- the file format version =1=, which announces the two-line shape;
-- the per-layer headers ~Salted__~, ~Argon2id~ and the kdf-ids, which announce
-  the derivation inside the body and inside the inner seal.
+- the envelope tag =BWK3= or =BWK5=, which announces the envelope shape and its
+  integrity mechanism;
+- the file format version =1=, which announces the two-line shape and is the
+  same for both envelope versions, because it names the file layout;
+- the BWK5 suite byte, =0x01= or =0x02=, which announces how the body was
+  sealed;
+- the BWK5 inner version byte, currently =0x01=, which announces the inner seal
+  layout and how its IV was derived;
+- the per-layer headers ~Salted__~, ~Argon2id~, the kdf-ids and the =BWK5i=
+  magic, which announce the derivation inside a layer.
 
 A change to any of them gets a new value, and a reader MUST reject a value it
 does not know. Nothing is negotiated: there is no algorithm field for an
 attacker to steer, and no path that retries with an older shape.
 
-* BWK5 (design draft)
+* BWK5 status and outstanding work
 :PROPERTIES:
 :CUSTOM_ID: bwk5-design-draft
 :END:
 
-This section is not normative. It records the direction for the next envelope
-version so that this document is not read as the final word on post-quantum
-key establishment. BWK3 remains the only format this document specifies, and
-the only one the released token and object pipeline writes and reads.
+The =BWK5-HYB= bytes are specified above. What is not finished is listed here, so
+that a reader of this document knows exactly how far its authority reaches:
 
-The =BWK5-HYB= body below is implemented in =(bewaking bwk5)= and pinned by the
-suite; it becomes normative here when Phase 5 of [[file:bwk5.org][the design]]
-moves it into this document.
+| item                                   | state                                                      |
+|----------------------------------------+------------------------------------------------------------|
+| =0x02=, BWK5-HYB                       | specified here, pinned by =bwk5-hyb-vectors.json=          |
+| the hybrid key schedule and commitment | specified here, pinned by the same file                    |
+| the three garbles                     | specified here, round-tripped at every length 0 to 256     |
+| a second implementation                | =resources/interop/bwk5_open.py=, opens all three vectors   |
+| an implementation by another project   | *outstanding*                                              |
+| an external cryptographic review       | *outstanding*                                              |
+| =0x01=, BWK5-SYM                       | designed, not implemented; no vectors, still a draft        |
+| the token payload under =BWK5=         | no vector; the datum serialization is not pinned            |
+| the key files, key ring and CLI        | implemented, not specified here                            |
+| =BWK3=                                 | readable, through the explicit legacy path only             |
 
-BWK5 keeps the five-field envelope and replaces the Base16 body with unpadded
-Base64url, adds a suite byte, and defines two suites:
+The second implementation was written from this document and from
+[[file:bwk5.org][the design]] by the same project that wrote the Guile code, so
+agreement between the two shows that the document is followable and that the
+vectors are readable. It does not show that the design is right. That is what
+the external review is for, and until it is signed off these bytes should be
+treated as stable and reviewable rather than as audited.
 
-- =0x01=, BWK5-SYM: the existing two-key symmetric pipeline, with the body
-  prefix authenticated as associated data;
-- =0x02=, BWK5-HYB: X25519 + ML-KEM-768, with the 64-byte shared secret
-  =ss_mlkem || ss_x25519= mixed by HKDF-SHA256.
-
-The hybrid body is
-
-#+begin_src text
-suite(1) flags(1) fingerprint(16) mlkem_ciphertext(1088) x25519_public(32)
-commitment(16) nonce(12) ciphertext(n) tag(16)
-#+end_src
-
-and the shared secret follows RFC 10024's order: ML-KEM first, X25519 second.
-The pipeline keeps =string-garble= as g1 and adds g2 and g3: g1 on the Base64
-payload, g2 on the inner Base64 seal, and g3 on the final Base64url body. The
-header is not garbled. The transforms are defined in
-[[file:bwk5.org::#layered-garbling][Layered garbling]], and
-[[file:bwk5.org::#body-encoding][Body encoding]] says why the body is Base64url
-(1.33 characters per byte) rather than Base16 (2) and why compression earns
-nothing. The full layout, key
-schedule and migration rules are in
-[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]]. When BWK5 ships, its
-bytes move into this document and the vectors decide.
+The =BWK5-SYM= suite needs its own vectors before it can be specified here, and
+the token payload needs one envelope per token shape before the datum
+serialization can be pinned for =BWK5= the way it is for =BWK3=.

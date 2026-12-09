@@ -1,0 +1,199 @@
+#+title: BWK5-HYB interoperability check
+#+author: Josep Bigorra
+#+email: jjbigorra@gmail.com
+#+options: toc:nil
+#+language: en
+
+[[file:../../docs/index.org][Documentation index]] | [[file:../../docs/wire.org][Wire format]]
+
+* What this is
+:PROPERTIES:
+:CUSTOM_ID: what-this-is
+:END:
+
+=bwk5_open.py= is a second implementation of the BWK5-HYB open path, written
+from [[file:../../docs/bwk5.org][the design]] and not from =(bewaking bwk5)=.  It shares no
+code with the library: it parses the envelope, removes the three garbles,
+derives the keys, checks the commitment, and decrypts, using only the platform
+for the primitives.
+
+It exists to answer one question the library cannot answer about itself: does
+the design document, read by someone who has not seen the code, produce a
+reader that opens the same envelopes?  A format whose only implementation is
+the one that produced its vectors has not been tested, only recorded.
+
+* Running it
+:PROPERTIES:
+:CUSTOM_ID: running-it
+:END:
+
+#+begin_src shell
+python3 resources/interop/bwk5_open.py
+#+end_src
+
+It needs no arguments and no installation, and it works from any directory
+because it finds the vectors beside itself.  The exit status is 0 only when
+every envelope opens to its recorded plaintext; =--quiet= drops the two
+self-check lines and keeps one line per vector.  An optional argument names a
+different envelope vector file.
+
+Nothing outside a stock toolchain is required:
+
+| Piece                | Provided by                                                  |
+|----------------------+--------------------------------------------------------------|
+| Python               | 3.14.10 (main, Nov 28 2026) [GCC 14.2.1 20250405] on linux-x86_64 |
+| OpenSSL              | 3.5.10 1 Dec 2026 (Library: OpenSSL 3.5.10 1 Dec 2026)        |
+| ML-KEM-768           | =openssl pkeyutl -decap=                                     |
+| AES-256-GCM, AES-256-CBC | =libcrypto= through =ctypes= (EVP)                       |
+| SHA-256, HMAC, HKDF, X25519 | =hashlib=, =hmac=, and 40 lines of Python, self-tested |
+
+OpenSSL 3.5 is the first line with ML-KEM, so it is a hard floor.  Python's
+=hashlib= and =hmac= cover the hashing; =cryptography= is deliberately not a
+dependency, because it is not installed here and because the check is worth
+more when it is easy to run.
+
+** The decapsulation key encoding
+
+The vectors record the 2432-byte hybrid secret key, which is the FIPS 203
+expanded decapsulation key (2400 bytes) followed by the X25519 secret key.
+OpenSSL wants a private key in a container, so the script wraps the bare dk in
+a =PrivateKeyInfo= with OID =2.16.840.1.101.3.4.4.2= and puts the 2400 bytes
+directly in the =privateKey= OCTET STRING.
+
+That is the "expanded key" spelling, and it is the one OpenSSL 3.5.10 accepts
+from this input.  It also accepts =SEQUENCE { OCTET STRING seed(64), OCTET
+STRING dk(2400) }=, which is what =openssl genpkey -algorithm ML-KEM-768=
+writes; passing the dk as the single element of such a SEQUENCE, or passing a
+zero seed alongside it, is refused.  The vectors carry no seed, only the
+expanded half, so the bare form is the one used, and a decapsulation through it
+reproduces the NIST ACVP tcId 59 answer byte for byte.
+
+* The output
+:PROPERTIES:
+:CUSTOM_ID: the-output
+:END:
+
+#+begin_src text
+self-check ok: x25519, hkdf-case1-prk, hkdf-case1-okm, hkdf-case3-prk, hkdf-case3-okm, ml-kem-768-decap, aes-256-gcm-empty, aes-256-gcm-block, aes-256-gcm-refuses-a-bad-tag, aes-256-cbc, g1-g2-g3-inverses-0..256
+refusals ok: changed-created-at, changed-key-id, padded-body, suite-downgraded-to-0x01, flipped-tag-byte, flipped-fingerprint-byte, base64url-refuses-AB-A-padded-plus-slash
+ok    empty         0 chars  key=pq-e9fdaa00941c9440  commitment=a271e5a1901ea5bc34d7e68d5fc1da45  plaintext=''
+ok    sentence     43 chars  key=pq-e9fdaa00941c9440  commitment=76e750f26bc853356e8a1ef0eb11d615  plaintext='the quick brown fox jumps over the lazy dog'
+ok    utf8         17 chars  key=pq-e9fdaa00941c9440  commitment=dae6083c2d5fb28dc330cd9de81e35d7  plaintext='zażółć gęślą jaźń'
+all 3 envelopes opened and matched the recorded plaintext
+#+end_src
+
+* What it proves
+:PROPERTIES:
+:CUSTOM_ID: what-it-proves
+:END:
+
+- The three pinned envelopes in
+  [[file:../vectors/bwk5-hyb-vectors.json][bwk5-hyb-vectors.json]] open to their recorded
+  plaintext with the recorded key pair, so the body layout, the field order and
+  the field sizes in [[file:../../docs/bwk5.org][the design]] are enough to
+  read the bytes.
+- The key schedule is reproducible from the document alone: the same
+  =salt=, =prk=, =k_inner=, =iv_inner=, =k_outer=, =k_commit= and =commitment=
+  come out of an independent HKDF written from RFC 5869, and every one of the
+  three commitments matches the one the sealer recorded.
+- The associated-data rule is the one the sealer used.  A GCM tag from a
+  different cryptographic library verifies over
+  =transcript || commitment || nonce=; had the transcript been assembled
+  differently, the tag would not.
+- The commitment is a real gate: one changed byte of the header, the key id or
+  the fingerprint is refused before any plaintext exists.
+- The envelope is not downgradable: a body rewritten to suite =0x01= is
+  refused, and so is one carrying a padded or non-canonical Base64url body.
+- The layered garble is invertible exactly as specified: =g1=, =g2= and =g3=
+  round-trip at every length from 0 to 256, and the shipped envelopes carry the
+  three stages in the order the document gives.
+- The non-ASCII vector opens, which pins the *unit* of the inner garble: it
+  counts characters, not bytes, or that vector would come out mangled.
+
+Everything above is checked on every run, not once: the self-check line and
+the refusal line are recomputed each time the script runs.
+
+* What it does not prove
+:PROPERTIES:
+:CUSTOM_ID: what-it-does-not-prove
+:END:
+
+- *Not an independent review.*  One person writing one reader is not the
+  external review the design still asks for.  The same reading mistake made
+  twice looks like agreement.
+- *Not the seal path.*  ML-KEM encapsulation and X25519 draw fresh randomness,
+  so nothing here re-seals an envelope.  A sealer that produced bodies this
+  reader cannot parse would not be caught; only the bytes the sealer actually
+  wrote are tested.
+- *Not the vectors' independence.*  The envelopes were sealed by the
+  implementation they test.  Agreeing with them shows the document and the
+  code agree, not that either is what a third party would build.
+- *Not the BWK5-SYM suite, the key ring, expiry policy, or the refusal
+  indistinguishability the design asks for.*  This file opens one suite and
+  reports a reason for every refusal, which is the opposite of the uniform
+  answer a service must give.
+- *Not a side channel.*  X25519 and the comparisons here are straightforward
+  Python; =hmac.compare_digest= is used for the two secret comparisons, and
+  nothing else is constant time.
+- *Not the ML-KEM implementation.*  It is OpenSSL's.  A bug in libcrypto is
+  invisible from here, and so is the FIPS 203 encapsulation-key modulus check,
+  which only a sealer needs.
+- *Not the size budget, the CLI, or the file format.*  Only envelope strings
+  from the vector file pass through this reader.
+
+* What the design leaves open
+:PROPERTIES:
+:CUSTOM_ID: what-the-design-leaves-open
+:END:
+
+Every point below is somewhere two careful implementations could disagree.
+Each is either pinned by the vectors or flagged, never silently chosen.
+
+| Question                                                     | Answer here                                              |
+|--------------------------------------------------------------+----------------------------------------------------------|
+| Is the "header" the four dotted fields, or three?            | The four version/key-id/stamps fields, joined by dots: =transcript= starts at =B= of =BWK5=. |
+| Does the transcript include the trailing dot before the body? | No.  =BWK5.key.1.-= and then the body bytes.             |
+| Is the commitment inside the transcript?                     | No; the transcript stops before the commitment, and the commitment is then appended for the associated data. |
+| Is the tag part of the ciphertext field or separate?         | Separate: =ciphertext(n) tag(16)=, so the body's last 16 bytes are the tag. |
+| Which IV decrypts the inner CBC, the derived one or the stored one? | The stored one.  The vectors also satisfy =stored == okm[32 .. 48)=, so both readings agree on these envelopes; the script checks the equality and would notice a sealer that only derived it. |
+| What unit does the inner garble count?                       | Characters.  The UTF-8 vector fails under a byte-wise =g1=. |
+| Is the payload =g1(Base64(write(datum)))=?                   | *No.*  The vectors carry =g1= directly over the plaintext characters; see below. |
+| Is the inner Base64 padded?                                  | Padded when the length needs it: two of the three vectors end in one or two =~= characters, and the decode is the standard one. |
+
+** The payload layer, and a stale sentence in the design
+
+[[file:../../docs/bwk5.org][The design]] writes the innermost layer as
+
+#+begin_src text
+payload = g1(Base64(write(datum)))
+#+end_src
+
+and the pinned envelopes do not contain that.  They carry =g1= applied
+directly to the characters of the plaintext, with no Base64 in between.  It
+shows up plainly on the =sentence= vector: after the CBC comes off and the
+padding is removed, the bytes are
+
+#+begin_src text
+god yzal eht revo spmuj xof nworb kciuq eht
+#+end_src
+
+which is the plaintext with its halves reversed, and not a Base64 string of any
+kind.  Two of the three vectors also end the inner Base64 with =1= or =2=
+padding characters, which is ordinary standard Base64 of the inner seal, so the
+absent Base64 is specifically the payload's.
+
+This reader follows the bytes, because the bytes are what an opener must parse.
+A reader who follows the sentence produces a refusal on every vector.
+
+The author of this file checked =src/bewaking/bwk5.scm= *after* the reader
+worked, to find out whether the document or the sealer was stale.  The sealer
+builds the payload as
+
+#+begin_src scheme
+(pkcs7-pad (string->utf8 (string-garble plaintext)))
+#+end_src
+
+so the sentence in the design is the part that does not match the shipped
+format.  Until it is corrected, a second implementer should read the payload
+as =g1= over the plaintext characters, and the design text should either drop
+the =Base64= or explain which of the two paths it describes.
