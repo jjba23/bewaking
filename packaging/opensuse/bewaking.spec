@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        1.3.0
+Version:        1.3.1
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,8 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Wed Dec 09 2026 Josep Bigorra <jjbigorra@gmail.com> - 1.3.1
+- Documentation for the post-quantum envelope: a section that puts each construction decision next to what it buys, the evidence behind the claim (the envelope's 21 tests and 101 assertions, the independent Python reader that opens the published vectors, the measured cost), and the four findings the pre-release review fixed. The primitives page now documents (bewaking bwk5) - envelope, key files and the ML-KEM halves cross-check - the sealing page shows the recipient-key object flow, the development page lists the BWK5 suites and the interop command, and the installation page records that the envelope added no dependency. No behaviour changed.
 * Wed Dec 09 2026 Josep Bigorra <jjbigorra@gmail.com> - 1.3.0
 - Seal tokens and objects to a post-quantum recipient key: generate-token, decrypt-token, encrypt-object and decrypt-object take a recipient public key (or the pair, to open), and the CLI gains keygen --pq, key inspect, --recipient-public-key-file and --recipient-key-file, with the key halves in text files at mode 0600 and 0644. Mixing the recipient mode with the symmetric keys is refused. The BWK5-HYB bytes are now normative in the wire format specification, and a second implementation written from that specification (resources/interop/bwk5_open.py, Python with OpenSSL 3.5) opens the published vectors and checks the fingerprint, the commitment and the associated data. Hardening from an adversarial review: the opener refuses non-canonical header timestamps, sealing refuses a non-integer timestamp instead of writing an envelope nobody can parse, a malformed key file no longer quotes the line it failed on, a key id longer than 128 bytes is refused, and object open forwards the recipient key it resolved.
 * Wed Dec 09 2026 Josep Bigorra <jjbigorra@gmail.com> - 1.2.0
