@@ -1,3 +1,9 @@
+bewaking (1.3.0-1) unstable; urgency=medium
+
+  * Seal tokens and objects to a post-quantum recipient key: generate-token, decrypt-token, encrypt-object and decrypt-object take a recipient public key (or the pair, to open), and the CLI gains keygen --pq, key inspect, --recipient-public-key-file and --recipient-key-file, with the key halves in text files at mode 0600 and 0644. Mixing the recipient mode with the symmetric keys is refused. The BWK5-HYB bytes are now normative in the wire format specification, and a second implementation written from that specification (resources/interop/bwk5_open.py, Python with OpenSSL 3.5) opens the published vectors and checks the fingerprint, the commitment and the associated data. Hardening from an adversarial review: the opener refuses non-canonical header timestamps, sealing refuses a non-integer timestamp instead of writing an envelope nobody can parse, a malformed key file no longer quotes the line it failed on, a key id longer than 128 bytes is refused, and object open forwards the recipient key it resolved.
+
+ -- Josep Bigorra <jjbigorra@gmail.com>  Wed, 09 Dec 2026 22:26:13 +0100
+
 bewaking (1.2.0-1) unstable; urgency=medium
 
   * Add the BWK5-HYB post-quantum envelope: seal to an X25519 + ML-KEM-768 public key and open it with the key pair, using HKDF-SHA256 over a transcript, an AES-256-CBC inner seal, three garbling stages, an AES-256-GCM outer seal and an unpadded Base64url body. Also add sha256-bytes, Base64url encoding, the raw AES pieces the envelope composes, the published BWK5-HYB vectors and measurements of key generation, encapsulation, decapsulation, seal and open. BWK3 remains the only format the token and object pipeline writes and reads.
