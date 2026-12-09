@@ -888,8 +888,8 @@ suite; aarch64 remains for the CI matrix.
 - [X] Implement =g1=, =g2=, =g3= and their inverses. =string-garble= is g1;
   =string-garble-2= and =string-garble-3= are g2 and g3, with
   =string-ungarble-2= and =string-ungarble-3=.
-- [X] Test every length from 0 to 256, and that =g2= and =g3= are not their
-  own inverse at length 3 and above.
+- [X] Test every length from 0 to 256 and random ASCII strings, and that =g2=
+  and =g3= are not their own inverse at length 3 and above.
 
 Acceptance: every transform round-trips for lengths 0-256; =g2= and =g3= are
 not involutions at length 3 and above; no length is rejected; the docs call the

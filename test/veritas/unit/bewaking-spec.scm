@@ -217,6 +217,28 @@
                                      #:got (string-length (string-garble-3 s))
                                      #:name (format #f "g3 preserves length ~a" length))
                        (loop (+ length 1))))))
+         (test "g1, g2 and g3 round-trip random ASCII strings"
+               (let loop ((iteration 0))
+                 (if (= iteration 100)
+                     #t
+                     (let* ((length (random 257))
+                            (s (generate-random-string length)))
+                       (assert-equal #:expect s
+                                     #:got (string-ungarble (string-garble s))
+                                     #:name (format #f "g1 random round-trip ~a" iteration))
+                       (assert-equal #:expect s
+                                     #:got (string-ungarble-2 (string-garble-2 s))
+                                     #:name (format #f "g2 random round-trip ~a" iteration))
+                       (assert-equal #:expect s
+                                     #:got (string-ungarble-3 (string-garble-3 s))
+                                     #:name (format #f "g3 random round-trip ~a" iteration))
+                       (assert-equal #:expect length
+                                     #:got (string-length (string-garble-2 s))
+                                     #:name (format #f "g2 random length ~a" iteration))
+                       (assert-equal #:expect length
+                                     #:got (string-length (string-garble-3 s))
+                                     #:name (format #f "g3 random length ~a" iteration))
+                       (loop (+ iteration 1))))))
          (test "g2 and g3 are not involutions at length 3 and above"
                (let loop ((length 3))
                  (if (> length 256)
