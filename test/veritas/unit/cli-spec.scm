@@ -678,6 +678,34 @@ exit 3\n")))
            (if (string-contains (car result) "REPLAYED-OWN-DIAGNOSTIC") #t #f)
            (if (string-contains (car result) "guile-gcrypt") #f #t)))))
 
+(define (argv-secret-warns?)
+  ;; A key on the command line is already in the process list; the CLI says so
+  ;; and names the file and environment forms that keep it out.
+  (let ((result (run-cli-with-error
+                 (list "token" "generate" "--owner-id" "o1"
+                       "--encryption-key" encryption-key
+                       "--signing-key" signing-key))))
+    (and (= 0 (list-ref result 2))
+         (if (string-contains (list-ref result 1) "process list") #t #f)
+         (if (string-contains (list-ref result 1)
+                             "encryption-key-file") #t #f))))
+
+(define (file-secret-does-not-warn?)
+  (let ((enc (temp-path))
+        (sig (temp-path)))
+    (call-with-output-file enc
+      (lambda (port) (display encryption-key port)))
+    (call-with-output-file sig
+      (lambda (port) (display signing-key port)))
+    (let ((result (run-cli-with-error
+                   (list "token" "generate" "--owner-id" "o1"
+                         "--encryption-key-file" enc
+                         "--signing-key-file" sig))))
+      (delete-file enc)
+      (delete-file sig)
+      (and (= 0 (list-ref result 2))
+           (string-null? (list-ref result 1))))))
+
 (define cli-surface-suite
   (suite "CLI surface"
          (test "help, parallel Argon2id and environment keys"
@@ -687,6 +715,11 @@ exit 3\n")))
                             #:name "--kdf-parallelism seals and opens an Argon2id token")
                (assert-true (env-keys-round-trip?)
                             #:name "BEWAKING_ENCRYPTION_KEY and BEWAKING_SIGNING_KEY are picked up"))
+         (test "a secret on the command line is warned about"
+               (assert-true (argv-secret-warns?)
+                            #:name "a direct key names the process-list risk and the safer forms")
+               (assert-true (file-secret-does-not-warn?)
+                            #:name "a key file produces no warning"))
          (test "the launcher explains a missing environment"
                (assert-true (launcher-explains-a-missing-environment?)
                             #:name "a missing guile-gcrypt is named, with the way out, and no backtrace")

@@ -42,10 +42,11 @@ Usage:
   bewaking help
 
 Keys (required for token/object commands, unless --keyring is given):
-  --encryption-key KEY          inner AES-256 key (1st seal)
-  --encryption-key-file FILE    read the inner key from FILE
-  --signing-key KEY             outer AES-256 key (2nd seal)
-  --signing-key-file FILE       read the outer key from FILE
+  --encryption-key KEY          inner AES-256 key (1st seal); discouraged: it
+                                lands in the process list and the shell history
+  --encryption-key-file FILE    read the inner key from FILE (preferred)
+  --signing-key KEY             outer AES-256 key (2nd seal); discouraged
+  --signing-key-file FILE       read the outer key from FILE (preferred)
   --keyring FILE                Scheme alist of key-id -> keys, for rotation
   --key-id LABEL                key id embedded when sealing (default \"default\")
   Environment fallbacks: BEWAKING_ENCRYPTION_KEY, BEWAKING_SIGNING_KEY
@@ -96,8 +97,9 @@ token generate:
   --validity-seconds N          token lifetime (default 604800)
 
 token decrypt:
-  --token TOKEN                 token string
-  --token-file FILE             read the token from FILE
+  --token TOKEN                 token string; discouraged: it lands in the
+                                process list
+  --token-file FILE             read the token from FILE (preferred)
   --format bwk3                 read the legacy BWK3 format; without it the
                                 reader expects BWK5 and never guesses
 
@@ -283,13 +285,30 @@ Examples:
   "Read all of standard input as a string."
   (get-string-all (current-input-port)))
 
+(define (warn-argv-secret option safer)
+  "Warn that @var{option} carries a secret on the command line.
+
+   The process list and the shell history keep a command line, so a secret that
+   arrives as an argument is a secret that has already leaked. The direct
+   options stay for compatibility; the warning points at the file and
+   environment forms that do not leave it there."
+  (format (current-error-port)
+          "bewaking: warning: --~a exposes the secret to the process list; prefer ~a.~%"
+          option safer))
+
 (define (resolve-secret options direct-opt file-opt env-var label)
   "Resolve a secret from, in order: the direct option, a file, an environment
-   variable. Returns #f when none is provided."
+   variable. Returns #f when none is provided.
+
+   A direct option is accepted for compatibility and warns: see
+   `warn-argv-secret'."
   (let ((direct (opt options direct-opt))
         (file (opt options file-opt))
         (env (getenv env-var)))
-    (cond (direct direct)
+    (cond (direct
+           (warn-argv-secret direct-opt
+                             (format #f "--~a or ~a" file-opt env-var))
+           direct)
           (file (string-trim-right (read-file file)))
           (env env)
           (else #f))))
@@ -693,10 +712,13 @@ Examples:
                        (failure-detail "(check the keys and key id)")))))))
 
 (define (token-input options)
-  (or (opt options "token")
-      (and (opt options "token-file")
-           (string-trim-right (read-file (opt options "token-file"))))
-      (cli-error "token decrypt: provide --token or --token-file")))
+  (let ((token (opt options "token")))
+    (when token
+      (warn-argv-secret "token" "--token-file"))
+    (or token
+        (and (opt options "token-file")
+             (string-trim-right (read-file (opt options "token-file"))))
+        (cli-error "token decrypt: provide --token or --token-file"))))
 
 (define (token-decrypt options)
   (let-values (((encryption-key signing-key keyring recipient-public-key
