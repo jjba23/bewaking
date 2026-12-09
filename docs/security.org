@@ -114,8 +114,8 @@ And the one thing this cannot do:
   [[file:sealing.org::#a-refusal-does-not-enumerate-the-keyring][A refusal does not enumerate
   the keyring]].
 - *Obfuscation is not security.* ~string-garble~ / ~string-ungarble~ are
-  reversible by design; the real protection comes from the two independent
-  AES-256 keys.
+  reversible by design, and the two new BWK5 stages are reversible too; the
+  real protection comes from the keys.
 - *Key handling is the caller's responsibility.* Keep the ~encryption-key~ and
   ~signing-key~ secret and distinct. The library never puts a key on a command
   line; the CLI accepts =--encryption-key= and =--signing-key= for convenience,
@@ -123,6 +123,53 @@ And the one thing this cannot do:
   which is why =--encryption-key-file= and =BEWAKING_ENCRYPTION_KEY= are the
   documented way to pass one. Keys are ordinary Guile strings in memory, so
   avoid printing or logging them.
+
+----------------
+
+* Post-quantum posture
+:PROPERTIES:
+:CUSTOM_ID: post-quantum-posture
+:END:
+
+Shor's algorithm breaks the public-key algorithms a quantum computer can run
+against RSA, finite-field Diffie-Hellman and elliptic-curve Diffie-Hellman. It
+does not break AES, SHA-256 or HMAC. Grover's algorithm halves the effective
+key length of a symmetric cipher, so AES-256 still has about 128 bits of
+security. The practical post-quantum problem for a token library is therefore
+not "AES is broken"; it is "the key establishment around the token must not be
+classical".
+
+BWK3 has no public-key step. Its confidentiality rests on two symmetric keys,
+and those keys are not the part a quantum computer breaks. The part that would
+break is the out-of-band way a deployment exchanges those keys, which is
+outside bewaking. That is an honest limit, not a reason to do nothing:
+"harvest now, decrypt later" means a recorded public-key exchange can be broken
+years after it was captured.
+
+BWK5 is the planned answer: a recipient public key, and a shared secret that is
+=ML-KEM-768 || X25519= mixed by HKDF-SHA256. The hybrid holds if either half
+holds. ML-KEM-768 is the lattice-based, FIPS 203 parameter set; X25519 is the
+classical half. The full design is in
+[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]].
+
+What BWK5 does not change:
+
+- AES-256, SHA-256 and the KDFs stay. They are not the weak link.
+- The three garble stages stay obfuscation. They are fixed permutations, not
+  encryption, and they do not change the security bound.
+- A sealed envelope is not forward-secret against a stolen recipient key: the
+  recipient must be able to open it later, and that long-term key opens old
+  data too.
+- BWK5-HYB has no sender authentication. Anyone with the recipient's public key
+  can seal a valid envelope. If you need to prove who sent it, that is a
+  signature (a future ML-DSA suite) or a separate authentication layer.
+- A weak passphrase is still weak. Argon2id makes guessing expensive; it does
+  not add entropy.
+
+Until BWK5 ships, add "post-quantum" to your migration plan, not to the
+properties of a BWK3 token. A captured BWK3 token is protected by AES-256 and
+by the secrecy of its keys; a future quantum computer does not read it without
+one of those keys.
 
 ----------------
 

@@ -1,0 +1,1120 @@
+#+title: BWK5: hybrid post-quantum envelopes
+#+author: Josep Bigorra
+#+email: jjbigorra@gmail.com
+#+options: toc:nil
+#+language: en
+
+[[file:index.org][Documentation index]]
+
+* Status
+:PROPERTIES:
+:CUSTOM_ID: status
+:END:
+
+This is a *design draft* for
+[[https://github.com/jjba23/bewaking/issues/1][issue #1]], not a description
+of released behaviour. No code in this repository implements BWK5 yet. =BWK3=
+is still the only envelope format bewaking writes and reads, and
+[[file:wire.org][the wire format specification]] is still normative for it.
+
+The document has two jobs:
+
+1. fix the cryptographic design before code is written, so the design can be
+   reviewed on its own;
+2. give the implementation an ordered plan with tests and acceptance criteria,
+   so a phase is finished only when its checks pass.
+
+When BWK5 ships, the byte layouts below move into
+[[file:wire.org][the wire format specification]] and become normative. Until
+then, treat every byte here as a proposal.
+
+* The short version
+:PROPERTIES:
+:CUSTOM_ID: the-short-version
+:END:
+
+BWK5 keeps the bewaking pipeline and adds a hybrid key-establishment step:
+
+#+begin_src text
+shared secret = ML-KEM-768 shared secret || X25519 shared secret   (64 bytes)
+#+end_src
+
+The order is ML-KEM first, because that is the order
+[[https://www.rfc-editor.org/rfc/rfc10024.html][RFC 10024]] defines for the
+=X25519MLKEM768= group. The group name starts with X25519, but the bytes start
+with ML-KEM, "due to historical reasons" and to keep the first input
+FIPS-approved. The public key is =ML-KEM encapsulation key (1184) || X25519
+public key (32)=, and the per-envelope KEM material is =ML-KEM ciphertext
+(1088) || X25519 public key (32)=. A parser that splits the public key at byte
+32 instead of 1184, or the KEM material at byte 32 instead of 1088, fails.
+
+The 64-byte secret goes through HKDF-SHA256 with a transcript that binds the
+envelope header, the recipient key fingerprint and both KEM shares. The output
+keys drive the same layers bewaking already uses: AES-256-CBC inside, three
+garbling stages, AES-256-GCM outside, and Base16 on the envelope. The existing
+=string-garble= is the first stage; two more stages are defined in
+[[#layered-garbling][Layered garbling]]. All three stay obfuscation, not
+cryptography.
+
+* Why post-quantum
+:PROPERTIES:
+:CUSTOM_ID: why-post-quantum
+:END:
+
+The Computerphile explainer linked from the issue
+([[https://www.youtube.com/watch?v=_MoRcYLN-7U][Post Quantum Cryptography]])
+covers the same ground: Shor's algorithm breaks RSA, finite-field Diffie-Hellman
+and elliptic-curve Diffie-Hellman once a cryptographically relevant quantum
+computer exists; lattice problems such as Module-LWE are the basis of the
+replacement; and a hybrid keeps both the classical and the post-quantum half.
+
+The threat that matters for a token library is *harvest now, decrypt later*. An
+attacker records envelopes today and decapsulates them when a quantum computer
+is available. If the key establishment is classical, the recorded data becomes
+readable. If it is hybrid, the attacker must also break ML-KEM.
+
+Two honest qualifications belong here, because they shape the design:
+
+- *BWK3's symmetric core is not the weak link.* AES-256 loses at most a square
+  root of its key space to Grover, which leaves about 128 bits. SHA-256 and
+  HMAC-SHA256 also lose only a square root of their security margin to Grover;
+  their collision and preimage bounds differ, but neither is the weak link
+  here. PBKDF2 and Argon2id slow password guessing, and a quantum computer does
+  not make a weak passphrase strong. The post-quantum gap in BWK3 is not AES; it
+  is that BWK3 has no public-key step at all.
+- *BWK5-HYB adds the step that needs protecting.* A sender must be able to seal
+  to a recipient's public key without sharing a symmetric key first. That is a
+  public-key operation, so it is where Shor applies. Doing it with X25519 alone
+  would be a classical lock on a post-quantum promise. Doing it with ML-KEM
+  alone would bet everything on a young algorithm. The hybrid is the point.
+
+The original issue also asked for a new classical algorithm. The new classical
+piece is *X25519*. AES-256 stays: replacing it would add risk without a
+post-quantum benefit. If a future deployment needs a different classical half, such as X448,
+it gets a new suite identifier rather than a flag on this one.
+
+* Goals and non-goals
+:PROPERTIES:
+:CUSTOM_ID: goals-and-non-goals
+:END:
+
+** Goals
+
+- G1: hybrid X25519 + ML-KEM-768 key establishment with the RFC 10024 byte
+  order and a 64-byte shared secret.
+- G2: HKDF-SHA256 with domain separation, transcript binding and an explicit
+  key commitment.
+- G3: keep the existing pipeline and add two more garbling stages:
+  AES-256-CBC inner seal, three garbling stages, AES-256-GCM outer seal,
+  Base16 envelope.
+- G4: one versioned envelope, no algorithm negotiation; the suite identifier
+  lives inside the authenticated body.
+- G5: keep a compact symmetric suite for existing users and for cookies.
+- G6: an explicit migration path, never a silent downgrade.
+- G7: readable keys, a small CLI surface, published vectors, and documentation
+  that says what is and is not protected.
+
+** Non-goals
+
+- *No sender authentication in BWK5.* BWK5-HYB is a base mode: anyone holding
+  the recipient's public key can create a valid envelope. That is the same
+  trust model as HPKE base mode. If an application needs "this came from
+  Alice", it needs a signature (ML-DSA in a future suite) or a pre-shared
+  sender key. Do not pretend the recipient key proves the sender.
+- *No QKD.* Quantum key distribution needs hardware, a different threat model
+  and a different operational story. It is not a software-library feature.
+- *No algorithm negotiation.* There is no field an attacker can steer. A new
+  algorithm means a new suite identifier or a new envelope version.
+- *No stronger garbling.* BWK5 adds two stages, but they stay reversible
+  permutations. They are obfuscation, not encryption; the security comes from
+  the keys and the AEAD.
+- *No promise that every BWK5 token fits a cookie.* The hybrid material is
+  large; see [[#size-budget][Size budget]].
+
+* The hybrid secret
+:PROPERTIES:
+:CUSTOM_ID: the-hybrid-secret
+:END:
+
+** The two halves
+
+| Primitive   | Basis                  | Public key | Secret key | Ciphertext | Shared secret |
+|-------------+------------------------+------------+------------+------------+---------------|
+| X25519      | Curve25519 ECDH        | 32 B       | 32 B       | 32 B       | 32 B          |
+| ML-KEM-768  | Module-LWE (lattice)   | 1184 B     | 2400 B     | 1088 B     | 32 B          |
+| Hybrid      | both, concatenated     | 1216 B     | 2432 B     | 1120 B     | 64 B          |
+
+- ML-KEM-768 is the NIST category 3 parameter set from FIPS 203. "Lattice"
+  means the security rests on Module-LWE, not on factoring or discrete logs.
+- X25519 is the classical half from RFC 7748.
+- The hybrid public key is =ML-KEM encapsulation key || X25519 public key=,
+  1216 bytes.
+- The hybrid secret key is =ML-KEM decapsulation key || X25519 secret key=,
+  2432 bytes.
+- The per-envelope KEM material is =ML-KEM ciphertext || X25519 ephemeral
+  public key=, 1120 bytes.
+- The shared secret is =ML-KEM shared secret || X25519 shared secret=, 64
+  bytes. *ML-KEM first.*
+
+** Static recipient, ephemeral sender
+
+The recipient's X25519 key is static, and the sender generates a fresh X25519
+key pair for each envelope. The sender computes
+
+#+begin_src text
+ss_X25519 = X25519(sender_ephemeral_secret, recipient_public)
+#+end_src
+
+and the recipient computes
+
+#+begin_src text
+ss_X25519 = X25519(recipient_secret, sender_ephemeral_public)
+#+end_src
+
+The values are equal. The sender's ephemeral public key travels in the body; the
+recipient's public key does not, because the recipient already has it.
+
+The ML-KEM half is encapsulated to the recipient's static encapsulation key.
+The recipient decapsulates with the static decapsulation key.
+
+This is a *sealed envelope*, not an interactive handshake. It is deliberately
+not forward-secret against compromise of the recipient's long-term secret key:
+an attacker who steals that key later can open recorded envelopes. That is the
+same property BWK3 has with a stolen symmetric key, and it is the price of
+"open it tomorrow". A protocol that needs forward secrecy must use ephemeral
+recipient keys and a different design; BWK5 is for stored tokens, objects and
+files.
+
+** Defensive checks
+
+- The X25519 shared secret MUST NOT be all zero. A low-order public key can
+  produce that value, and using it would erase the classical half.
+- The ML-KEM encapsulation key MUST pass the FIPS 203, Section 7.2 input check
+  before encapsulation. libgcrypt performs this check; the test suite will
+  verify it with a malformed key.
+- A decapsulation failure MUST NOT produce a distinguishable error. FIPS 203
+  decapsulation returns a pseudorandom secret on failure, and the AEAD tag then
+  fails like any other wrong key. Do not branch on the reason.
+- The hybrid construction holds only if a KDF mixes the two secrets. Concatenate
+  first, then run HKDF; never use the concatenation as an AES key directly.
+  This is the same rule as NIST SP 800-56C and the TLS 1.3 key schedule.
+
+* The BWK5 envelope
+:PROPERTIES:
+:CUSTOM_ID: the-bwk5-envelope
+:END:
+
+The envelope keeps the five-field, dot-separated shape:
+
+#+begin_src text
+BWK5.<key-id>.<created-at>.<expires-at>.<body>
+#+end_src
+
+- =BWK5= is the envelope version. A reader MUST reject any other version before
+  it parses anything else. The version is not negotiated.
+- =<key-id>= is a non-empty label with no dot and no whitespace, at most 128
+  bytes. For a recipient key it SHOULD be a human label such as =pq-2026a=; the
+  body carries the fingerprint that actually binds the key.
+- =<created-at>= and =<expires-at>= keep their BWK3 meaning. =-= means no
+  expiry. The header is associated data, so editing it breaks the tag.
+- =<body>= is =g3=-garbled Base16. It contains no dot, so splitting on =.= is
+  unambiguous, and every character is still a hex digit.
+
+The sealed-file header stays =bewaking-sealed 1=. It names the two-line file
+layout, not the envelope version, so a BWK5 envelope in a sealed file is still
+a version 1 file.
+
+The raw body, after =g3= is removed and Base16 is decoded, starts with a
+one-byte *suite identifier*:
+
+| suite | name      | meaning                                            |
+|-------+-----------+----------------------------------------------------|
+| =0x01= | BWK5-SYM  | two shared keys, the existing symmetric pipeline   |
+| =0x02= | BWK5-HYB  | X25519 + ML-KEM-768 recipient key                  |
+| other | reserved  | refused; there is no negotiation and no fallback   |
+
+The suite byte is inside the authenticated body, so an attacker cannot rewrite
+it without breaking the tag. The opener reads the version, ungarble =g3=,
+Base16-decodes the body, then reads the suite, and refuses anything it does not
+know. There is no downgrade path from =0x02= to =0x01=.
+
+** The associated-data rule
+
+One rule covers both suites:
+
+#+begin_src text
+associated data = the envelope header bytes
+                || every body byte before the ciphertext
+#+end_src
+
+For BWK5-HYB that is the suite, flags, fingerprint, ML-KEM ciphertext, X25519
+public key, commitment and nonce. For BWK5-SYM it is the suite, KDF identifier,
+KDF parameters, salt and nonce. The AES-256-GCM tag therefore authenticates the
+whole prefix, not just the ciphertext. The opener computes the associated data
+from the ungarbled prefix: it ungarbles =g3= and Base16-decodes the body first.
+
+* BWK5-HYB body
+:PROPERTIES:
+:CUSTOM_ID: bwk5-hyb-body
+:END:
+
+The layout is the raw body before =g3= and Base16. The envelope carries
+=g3(Base16(raw body))=.
+
+#+begin_src text
+suite(1) = 0x02
+flags(1) = 0x00                 reserved, MUST be zero
+fingerprint(16)                 SHA-256(recipient public key)[0 .. 16)
+mlkem_ciphertext(1088)
+x25519_ephemeral_public(32)
+commitment(16)
+nonce(12)
+ciphertext(n)                   AES-256-GCM over the garbled inner seal
+tag(16)
+#+end_src
+
+The raw body is Base16 and then =g3=-garbled in the envelope. The raw body
+overhead before the ciphertext is 1166 bytes, and the tag adds 16 more.
+
+- *fingerprint* is the first 16 bytes of SHA-256 over the 1216-byte recipient
+  public key. It binds the key id to the key, and it lets the opener refuse a
+  key-ring entry that does not match the envelope before it decapsulates.
+  16 bytes gives a 128-bit accidental and targeted collision barrier.
+- *commitment* is the key commitment described in [[#key-schedule][Key schedule]]. It makes the
+  envelope committing to one recipient key, which AES-GCM alone does not.
+- *nonce* is 12 fresh random bytes. The AEAD key is fresh for every
+  encapsulation, so a repeated nonce would not repeat a key, but the nonce is
+  still drawn fresh and tested for uniqueness under a key. Never derive it from
+  the payload or the timestamp.
+- *ciphertext* is the AES-256-GCM ciphertext over the =g2=-garbled Base64
+  inner seal. The GCM plaintext is ASCII, so the garble stays a string
+  operation; the ciphertext itself is binary. The whole body is then
+  =g3=-garbled before it is put in the envelope.
+
+** The inner seal for HYB
+
+#+begin_src text
+payload    = g1(Base64(write(datum)))
+inner      = "BWK5i" || version(1) = 0x01 || iv(16)
+             || AES-256-CBC(k_inner, iv, PKCS#7(payload))
+inner_text = g2(Base64(inner))
+ciphertext = AES-256-GCM(k_outer, nonce, inner_text, associated-data)
+body       = g3(Base16(suite || flags || ... || ciphertext || tag))
+#+end_src
+
+- The magic =BWK5i= and the inner version byte are a format check, not a
+  security boundary; the outer tag already authenticates them.
+- The IV is derived from the KEM secret and also stored. Storing it makes the
+  inner format self-describing and allows a future inner version to change the
+  derivation without guessing.
+- PKCS#7 padding is checked. A padding failure after the outer tag has verified
+  is an implementation error or a wrong key, never an attacker-controlled
+  oracle: the outer tag has already proved authenticity.
+- The payload is still =Base64(write(datum))=. Token fields and ACL semantics
+  do not change. =g1= garbles that Base64 before the CBC, =g2= garbles the
+  inner Base64 before the GCM, and =g3= garbles the final body.
+
+Why keep CBC and the garble at all? Because they preserve the existing
+two-layer pipeline and the format's established behaviour, and because the
+outer GCM is the security boundary. The inner CBC is defence in depth and the
+garble is obfuscation. Neither is asked to resist a cryptanalyst on its own.
+
+* Layered garbling
+:PROPERTIES:
+:CUSTOM_ID: layered-garbling
+:END:
+
+BWK5 garbles three layers, each with a different reversible permutation. The
+transforms preserve length and characters, so Base64 stays Base64 and Base16
+stays Base16. The outer pipeline keeps CBC, GCM and Base16, and =string-garble=
+stays as =g1=. It moves to the payload so each layer carries one stage; the old
+inner-seal position now carries =g2=. BWK5 is a new version, so a BWK3 reader is
+not expected to follow it.
+
+** g1: halves
+
+=g1= is the existing =string-garble=:
+
+#+begin_src text
+mid    = floor(n / 2)
+first  = s[0 .. mid)
+second = s[mid .. n)
+g1(s)  = reverse(second) || reverse(first)
+#+end_src
+
+It is its own inverse, and =string-ungarble= already reverses it.
+
+** g2: thirds
+
+#+begin_src text
+n1 = floor(n / 3)
+n2 = floor((n - n1) / 2)
+n3 = n - n1 - n2
+p1 = s[0 .. n1)
+p2 = s[n1 .. n1 + n2)
+p3 = s[n1 + n2 .. n)
+g2(s) = reverse(p3) || reverse(p1) || reverse(p2)
+#+end_src
+
+The inverse reads the three lengths from =n=, reverses each part, and restores
+=p1 || p2 || p3=. =g2= is not its own inverse at length 3 and above; at
+lengths 0-2 it is the identity or a swap.
+
+#+begin_src text
+q1 = t[0 .. n3)
+q2 = t[n3 .. n3 + n1)
+q3 = t[n3 + n1 .. n)
+u2(t) = reverse(q2) || reverse(q3) || reverse(q1)
+#+end_src
+
+** g3: quarters
+
+#+begin_src text
+n1 = floor(n / 4)
+n2 = floor((n - n1) / 3)
+n3 = floor((n - n1 - n2) / 2)
+n4 = n - n1 - n2 - n3
+p1 = s[0 .. n1)
+p2 = s[n1 .. n1 + n2)
+p3 = s[n1 + n2 .. n1 + n2 + n3)
+p4 = s[n1 + n2 + n3 .. n)
+g3(s) = reverse(p4) || reverse(p2) || reverse(p1) || reverse(p3)
+#+end_src
+
+The inverse reads the four lengths from =n=, reverses each part, and restores
+=p1 || p2 || p3 || p4=. =g3= is not its own inverse at length 3 and above;
+at lengths 0-2 it is the identity or a swap.
+
+#+begin_src text
+q1 = t[0 .. n4)
+q2 = t[n4 .. n4 + n2)
+q3 = t[n4 + n2 .. n4 + n2 + n1)
+q4 = t[n4 + n2 + n1 .. n)
+u3(t) = reverse(q3) || reverse(q2) || reverse(q4) || reverse(q1)
+#+end_src
+
+** Where each stage runs
+
+| stage | applied to                | when                         |
+|-------+---------------------------+------------------------------|
+| =g1=  | =Base64(write(datum))=    | before the inner AES-256-CBC |
+| =g2=  | =Base64(inner seal)=      | before the outer AES-256-GCM |
+| =g3=  | =Base16(raw body)=        | last, before the envelope dot |
+
+The header is not garbled: =key-id=, =created-at= and =expires-at= stay
+readable for rotation and audit. Only the body is garbled.
+
+** What this is not
+
+These are fixed, public, reversible permutations. They add no key and no
+cryptographic strength. They make the bytes look more scrambled and add a small
+linear cost; the KEM and the AEAD are the security boundary. A reader who can
+ungarble =g1= can also ungarble =g2= and =g3=, because the routines are public.
+Do not describe this as extra encryption.
+
+** Edge cases and tests
+
+- The three transforms are defined for every length, including 0.
+- =g1= is an involution; =g2= and =g3= have separate inverses. At lengths 0-2
+  they are the identity or a swap; the non-involution property starts at
+  length 3.
+- Test every length from 0 to 256, random ASCII strings, and a body with one
+  stage skipped or applied twice. A skipped or doubled stage must not open.
+- Garbling preserves length, so the size budget does not change.
+
+* Key schedule
+:PROPERTIES:
+:CUSTOM_ID: key-schedule
+:END:
+
+Let =header= be the exact ASCII header bytes as they appear in the envelope
+(including the dots, but not the final dot before the body). Let
+
+#+begin_src text
+transcript = header
+             || suite(1) || flags(1) || fingerprint(16)
+             || mlkem_ciphertext(1088) || x25519_ephemeral_public(32)
+#+end_src
+
+The labels below are ASCII, with no trailing NUL. The label is a fixed prefix
+and the transcript starts with the header, so the concatenation has no
+ambiguous boundary.
+
+#+begin_src text
+salt     = SHA-256("bewaking/BWK5/HYB/v1/salt"
+                   || mlkem_ciphertext || x25519_ephemeral_public)
+prk      = HKDF-Extract(salt, ss_mlkem || ss_x25519)
+okm      = HKDF-Expand(prk, "bewaking/BWK5/HYB/v1/keys" || transcript, 80)
+k_inner  = okm[0 .. 32)
+iv_inner = okm[32 .. 48)
+k_outer  = okm[48 .. 80)
+
+k_commit = HKDF-Expand(prk, "bewaking/BWK5/HYB/v1/commit" || transcript, 32)
+commitment = HMAC-SHA256(k_commit, transcript)[0 .. 16)
+#+end_src
+
+- HKDF is RFC 5869 with SHA-256. It is implemented on top of HMAC-SHA256, which
+  the project already uses, so no new runtime dependency is needed. The
+  libgcrypt HKDF entry point is not used for Extract-then-Expand because its
+  mode parameter is ignored in the versions this project can rely on.
+- The two =HKDF-Expand= calls use the same =prk= but different labels. That is
+  standard domain separation: knowing one output does not reveal the other.
+- The transcript includes the header, the suite, the fingerprint and both KEM
+  shares. A ciphertext moved under a different header, key id, expiry or
+  recipient key derives different keys and fails.
+- The commitment is checked in constant time *before* AEAD decryption. It is a
+  MAC over the transcript under a key derived from the same shared secret. It
+  does not reveal the secret. It costs 16 raw bytes, or 32 hexadecimal
+  characters, per envelope.
+- Why a commitment at all? AES-GCM is not key-committing: in principle a
+  ciphertext can authenticate under more than one key. A hybrid KEM adds more
+  key material and more ways for that to matter. The 16-byte commitment makes a
+  multi-key envelope a 2^-128 event and gives the opener a cheap, uniform
+  refusal before it decrypts anything.
+- The fingerprint is checked against the resolved key ring entry before
+  decapsulation. A mismatch is the same unspecific refusal as a wrong secret
+  key. The commitment then covers the same fingerprint again.
+
+** What the opener does
+
+1. Reject anything that is not a well-formed =BWK5= envelope.
+2. Ungarble the body with =g3=, then Base16-decode it. Parse the header, the
+   suite and the body prefix. Refuse an unknown suite, a non-zero flags byte,
+   or a length that cannot be right for the suite.
+3. Resolve the key id to a recipient key pair. Verify the fingerprint against
+   the public key in the entry. A missing entry, a retired entry and a
+   fingerprint mismatch all become the same attempt with a fixed placeholder
+   key pair generated at startup, so the refusal runs the same decapsulation
+   and AEAD path without a per-request key generation.
+4. Decapsulate ML-KEM and X25519. Reject an all-zero X25519 secret.
+5. Derive =k_inner=, =iv_inner=, =k_outer= and =k_commit=. Recompute the
+   commitment and compare it with =constant-time-equal?=.
+6. AES-256-GCM decrypt with the associated data defined above. No plaintext
+   exists before the tag verifies.
+7. Ungarble =g2=, Base64-decode, check the inner magic and version,
+   AES-256-CBC decrypt, check PKCS#7 padding, ungarble =g1=, Base64-decode the
+   payload and parse it.
+8. Only after the tag verifies, enforce the envelope expiry and age policy.
+
+The refusal rule does not change: an unknown key id, a missing key, a retired
+key, a wrong secret key, a fingerprint mismatch, a bad commitment, an altered
+ciphertext and an altered header all produce one indistinguishable answer.
+Expiry stays the one distinguishable case because it is only reachable after the
+tag has proved the envelope genuine.
+
+* BWK5-SYM body
+:PROPERTIES:
+:CUSTOM_ID: bwk5-sym-body
+:END:
+
+The layout is the raw body before =g3= and Base16; the envelope carries
+=g3(Base16(raw body))=.
+
+#+begin_src text
+suite(1) = 0x01
+kdf-id(1)                       1 = PBKDF2-HMAC-SHA256, 2 = Argon2id
+[parameters(12)]                Argon2id only: m, t, p (u32be each)
+salt(16)
+nonce(12)
+ciphertext(n)                   AES-256-GCM over the garbled inner seal
+tag(16)
+#+end_src
+
+This is the existing BWK3 body with a suite byte in front, and the associated
+data now covers the whole prefix. The derivation, the inner seal format, the
+Argon2id option and the payload format are unchanged. The two shared keys keep
+their jobs. The three garbling stages are the same as in HYB: =g1= on the
+payload, =g2= on the inner Base64 and =g3= on the body. A raw OpenSSL decrypt
+of the inner seal returns =g1(Base64(payload))=, not the payload; the caller
+must ungarble =g1= and Base64-decode it.
+
+BWK5-SYM exists for three reasons:
+
+- it keeps existing deployments on a format they can migrate to without a key
+  ceremony;
+- it keeps cookies and other size-bound carriers compact;
+- it shows that "post-quantum" does not mean "replace the symmetric layer".
+  AES-256 is already resistant to Shor, and Grover leaves about 128 bits.
+
+The suite is still =BWK5=, so a deployment can move from BWK3 to BWK5-SYM first,
+then adopt BWK5-HYB where the size budget allows.
+
+* Keys and key ids
+:PROPERTIES:
+:CUSTOM_ID: keys-and-key-ids
+:END:
+
+** Key material
+
+A recipient key pair is two byte strings:
+
+#+begin_src text
+public  = ML-KEM-768 encapsulation key (1184) || X25519 public key (32)   = 1216 B
+secret  = ML-KEM-768 decapsulation key (2400) || X25519 secret key (32)   = 2432 B
+#+end_src
+
+The public key is not secret. The secret key is. The opener needs both: the
+fingerprint check compares the body's fingerprint with the public half, so a
+recipient key pair is the unit that opens an envelope. A secret-only input is
+refused rather than opened with the check skipped. The key file format is text
+so that it survives copy-paste, backup and a diff:
+
+#+begin_src text
+bewaking-bwk5-key 1
+key-id pq-2026a
+public <2432 lowercase hex characters>
+secret <4864 lowercase hex characters>
+#+end_src
+
+A public-only file uses the same shape with =bewaking-bwk5-public 1= and no
+=secret= line. The parser checks the magic, the version, the exact decoded
+lengths and the key id rule. A file that is short, long, has a bad character or
+names an unknown version is refused; it is never partially used.
+
+The =key-id= line is a label, not a security boundary. The fingerprint in the
+body is what binds the key. The default key id is =pq-= followed by the first
+eight bytes of the fingerprint in hex (16 characters), for example
+=pq-9f2c1a7b4e0d3c58=.
+
+** Fingerprint
+
+#+begin_src text
+fingerprint = SHA-256(public_key)[0 .. 16)                  (16 bytes, 32 hex)
+#+end_src
+
+The opener recomputes it from the public key in the key-ring entry and compares
+it with the body field using =constant-time-equal?=. The comparison is not a
+secret, but using the constant-time helper avoids teaching a bad pattern.
+
+** Key ring
+
+A recipient key-ring entry carries both halves, because the opener needs the
+public half for the fingerprint check:
+
+#+begin_src scheme
+(("pq-2026a"
+  (public-key . "<2432 hex characters>")
+  (secret-key . "<4864 hex characters>")
+  (not-before . 1780000000)
+  (not-after  . 1810000000)))
+#+end_src
+
+The existing =encryption-key= / =signing-key= entries keep working for
+BWK5-SYM. A single entry MUST NOT mix the two shapes. The suite in the envelope
+decides which one is required; a missing half is a refusal, not a fallback to
+the other suite.
+
+** Handling
+
+- Write secret key files with mode =0600=. Write public key files with mode
+  =0644= or leave that to the caller; a public key is not a secret.
+- Never print a secret key. =key inspect= prints the key id, the fingerprint,
+  the key sizes and whether the public half matches the secret half, never the
+  secret bytes.
+- Guile's bytevectors and strings are garbage-collected; the library cannot
+  promise to wipe them. Use bytevectors for key material, avoid needless
+  copies, and keep the process memory uninteresting. Document this limit
+  instead of claiming a guarantee.
+- A recipient key pair is for bewaking only. Do not reuse it with TLS, HPKE or
+  another protocol. The HKDF labels separate the key material, but they do not
+  make a shared long-term key a good idea across protocols.
+
+* API and CLI
+:PROPERTIES:
+:CUSTOM_ID: api-and-cli
+:END:
+
+** Scheme API (proposed)
+
+#+begin_src scheme
+(use-modules (bewaking bewaking))
+
+;; Generate a recipient key pair. The secret is a bytevector; the hex
+;; accessors are for files and command lines.
+(define keypair (generate-recipient-keypair))
+(define public-hex (recipient-public-key-hex keypair))
+(define key-id (recipient-key-id keypair))          ; "pq-9f2c1a7b4e0d3c58"
+
+;; Seal to the public key.
+(define sealed
+  (seal-envelope #:plaintext "a secret"
+                 #:recipient-public-key public-hex
+                 #:key-id key-id
+                 #:ttl-seconds (* 24 3600)))
+
+;; Open with the key pair: the public half is needed for the fingerprint.
+(open-envelope #:sealed sealed
+               #:recipient-key keypair)
+
+;; The token API keeps its shape; only the key arguments change.
+(define token
+  (generate-token #:recipient-public-key public-hex
+                  #:key-id key-id
+                  #:get-owner-details get-owner-details))
+
+(decrypt-token #:token token
+               #:recipient-key keypair)
+#+end_src
+
+The exact names will be settled in Phase 3. The constraints are fixed:
+
+- exactly one key mode per call: either =#:encryption-key= + =#:signing-key=,
+  or =#:recipient-public-key= for sealing, or =#:recipient-key= (public and
+  secret) for opening; giving both is an error, not a preference;
+- opening with a secret-only value is refused, because the public half is
+  needed for the fingerprint check and it is not secret;
+- a key ring is still an alist, and the envelope's key id still selects the
+  entry;
+- =#:kdf= is refused in HYB mode, because there is no passphrase to derive
+  from; =#:random-source= still supplies the nonce and, where the backend
+  allows it, the KEM randomness for reproducible tests;
+- the safe wrappers still return =#f= and print one line; the unsafe wrappers
+  still raise;
+- the refusal is still one message, and expiry is still the only distinct one.
+
+** CLI (proposed)
+
+#+begin_src shell
+# A recipient key pair: the secret file is 0600, the public file is 0644.
+./bin/bewaking keygen --pq --out ./recipient.key --public-out ./recipient.pub
+
+# Audit the key without printing the secret.
+./bin/bewaking key inspect --key ./recipient.key
+
+# Seal and open. The object commands read the datum from --input or stdin.
+SEALED=$(./bin/bewaking object encrypt --recipient-public-key-file ./recipient.pub \
+  <<< '((db-password . "hunter2"))')
+printf '%s' "$SEALED" | ./bin/bewaking object decrypt --recipient-key-file ./recipient.key
+
+TOKEN=$(./bin/bewaking token generate --owner-id owner-1 \
+  --recipient-public-key-file ./recipient.pub)
+./bin/bewaking token decrypt --token "$TOKEN" --recipient-key-file ./recipient.key
+#+end_src
+
+The commands mirror the existing ones. The new flags are
+=--recipient-public-key-file= for sealing and =--recipient-key-file= for
+opening. The secret is never accepted on the command line, for the same reason
+=--encryption-key= is discouraged today. =keygen --pq= is opt-in; plain
+=keygen= still produces the 32-byte symmetric key.
+
+* Compatibility and migration
+:PROPERTIES:
+:CUSTOM_ID: compatibility-and-migration
+:END:
+
+BWK5 is a format change, so it follows the project's versioning rule: a new
+envelope tag, a new reader, no silent fallback.
+
+- *Writer:* from the release that ships BWK5, the default writer emits =BWK5=.
+  BWK5-SYM is the default for tokens and objects until the deployment opts into
+  a recipient key. BWK5-HYB is opt-in per call.
+- *Reader:* =open-envelope= reads =BWK5= only. BWK3 data is opened through a
+  separate =open-legacy-envelope= (library) and =--format bwk3= (CLI), which
+  are explicit, auditable and scheduled for removal in a later major release.
+  There is no automatic detection and no "try BWK5, then BWK3" path.
+- *Downgrade:* an attacker cannot turn a BWK5 envelope into a BWK3 one. The
+  version check happens before parsing, the body layouts differ, and the legacy
+  reader verifies the BWK3 tag with BWK3 keys. A BWK5 token opened through the
+  legacy path fails like arbitrary text.
+- *Migration:* =bewaking migrate= reads a BWK3 envelope with the old keys,
+  re-seals it as BWK5-SYM (or BWK5-HYB when a recipient public key is given),
+  and reports what it did. It needs the plaintext, so it is a read-then-write
+  over stored data. It never guesses a key or silently skips a failure.
+- *Release:* this is a MAJOR release, =2.0.0=, because the default format
+  changes and BWK3 writing stops. The 1.x line keeps receiving security fixes
+  for BWK3 for a stated window. If the project prefers a MINOR release, then
+  BWK3 must stay the default writer and BWK5 becomes opt-in; that delays the
+  post-quantum default and is not recommended.
+
+* Size budget
+:PROPERTIES:
+:CUSTOM_ID: size-budget
+:END:
+
+Base16 doubles every byte, and the hybrid KEM material is large. These are
+estimates from the layout above; the implementation will publish measured
+sizes. Garbling preserves length, so the three stages add no bytes.
+
+| Material                          | Raw bytes | Encoded characters |
+|-----------------------------------+-----------+--------------------|
+| Recipient public key              |      1216 |               2432 |
+| Recipient secret key              |      2432 |               4864 |
+| Per-envelope prefix               |      1166 |               2332 |
+| GCM tag                           |        16 |                 32 |
+| Inner magic + version + IV        |        22 |                 44 |
+| Envelope header (ASCII, typical)  |       ~50 |                ~50 |
+
+The total is roughly
+
+#+begin_src text
+BWK5-HYB envelope ≈ 2490 + 2.67 × len(Base64(payload))   hexadecimal characters
+#+end_src
+
+Examples, for the Base64 payload length shown:
+
+| Base64 payload | Envelope (approx.) | Fits a 4 KiB cookie? |
+|----------------+--------------------+----------------------|
+|              0 |             2.5 KB | yes                   |
+|            256 |             3.2 KB | yes, with little room |
+|            512 |             3.8 KB | borderline            |
+|           1024 |             5.2 KB | no                    |
+
+A browser cookie is limited to about 4096 bytes for the name, the value and the
+attributes. A 512-byte Base64 payload gives a 3.8 KB token; with a typical
+=Set-Cookie= header (=session=, =Path=, =HttpOnly=, =Secure= and =SameSite=)
+the header is about 4.0 KB, just under the limit and with almost no room. Treat
+that as borderline, not safe: a longer cookie name or one more attribute breaks
+it. The guidance is therefore:
+
+- *BWK5-HYB* is for sealed files, server-side state, objects and other carriers
+  that are not a single cookie.
+- *BWK5-SYM* is the default for cookies, or for any deployment that has not
+  moved to recipient keys.
+- If a hybrid cookie is required, store the envelope server-side and put a
+  short random handle in the cookie. That is a different feature; BWK5 does not
+  build it.
+
+* Security considerations
+:PROPERTIES:
+:CUSTOM_ID: security-considerations
+:END:
+
+** What the hybrid buys
+
+- Against a future quantum computer running Shor, ML-KEM-768 is the barrier.
+  Breaking the envelope requires breaking ML-KEM, not just X25519.
+- Against a new classical break of ML-KEM while X25519 still holds, X25519 is
+  the barrier. A quantum break of ML-KEM would come with a quantum computer
+  that also breaks X25519, so the hybrid does not help there; that is the risk
+  of any post-quantum algorithm. The envelope is as strong as the stronger
+  half, provided the KDF mixes both.
+- Against "harvest now, decrypt later", the recorded KEM ciphertext cannot be
+  decapsulated without the recipient secret key, and a quantum computer does
+  not break ML-KEM.
+
+** What it does not buy
+
+- *No forward secrecy against recipient key compromise.* A stolen recipient
+  secret key opens every envelope sealed to it, including old ones. This is a
+  sealed-storage design, not an interactive session.
+- *No sender authentication.* Anyone with the public key can seal. The
+  recipient knows the envelope is for them; they do not learn who made it.
+- *No protection for a weak passphrase.* BWK5-SYM still depends on the two
+  shared keys. Argon2id slows guessing; it does not make a weak key strong.
+- *No protection for a compromised endpoint.* Malware, a debugger, a core dump
+  or a log can read the keys while the process runs. The library cannot fix
+  that.
+- *No post-quantum signature.* The outer layer is symmetric AEAD. If a
+  deployment needs public-key signatures that survive Shor, it needs ML-DSA,
+  which is a separate suite and a separate design.
+- *No security from garbling.* The three stages are public permutations. They
+  add no key and no security bound; they are obfuscation.
+
+** Design rules that must not be broken
+
+- Never use the concatenated shared secret directly. Always run HKDF.
+- Never compare the fingerprint, the commitment or a tag with =equal?= on
+  secrets; use =constant-time-equal?= for the first two, and the AEAD's own
+  check for the tag.
+- Never branch on the reason decapsulation failed. The AEAD tag is the answer.
+- Never reuse a nonce under one key. The key is fresh per encapsulation, but
+  the nonce is still fresh random bytes.
+- Never accept a key id, fingerprint or algorithm identifier the body did not
+  authenticate. The version and suite are checked first, and the header is
+  associated data.
+- Never add a fallback that tries another suite or another key after a failure.
+  One envelope, one suite, one refusal.
+- Never let a caller supply the KEM randomness in production. The
+  =#:random-source= hook exists for vectors; a constant source would destroy
+  the KEM's security.
+
+** Limits of the guarantee
+
+The hybrid construction is only as good as its implementation. libgcrypt's
+ML-KEM and X25519 code, the Guile FFI boundary, the KDF, the commitment check
+and the AEAD must all be correct. That is why the plan includes known-answer
+tests, interop tests, an external review and a second implementation before the
+format becomes the default.
+
+* Implementation plan
+:PROPERTIES:
+:CUSTOM_ID: implementation-plan
+:END:
+
+Each phase is finished only when its acceptance criteria pass. The umbrella
+issue links the sub-issues; phase 6 is after the format ships.
+
+** Phase 0: design freeze
+
+- [X] Write this design document.
+- [ ] Decide the open questions in [[#open-questions][Open questions]].
+- [ ] Record the short architecture decision: hybrid from day one, ML-KEM
+  first, HKDF transcript, explicit legacy path.
+- [ ] Link the decision from the issue and the release notes.
+
+Acceptance: the design is reviewed, the decisions are recorded, and no code has
+been written yet.
+
+** Phase 1: primitives and backend (issue #2)
+
+- [ ] Raise the libgcrypt requirement to a version with final ML-KEM and the
+  KEM API. The current Guix pin is 1.11.0; plan for 1.12.4 or newer. Add a
+  =bwk5-available?= probe so an older library reports "not available" instead
+  of misbehaving.
+- [ ] Bind =gcry_kem_keypair=, =gcry_kem_encap= and =gcry_kem_decap= with
+  =(system foreign)=, in the same style as the existing cipher and KDF
+  bindings. Use =GCRY_KEM_MLKEM768= (4) and =GCRY_KEM_RAW_X25519= (31).
+- [ ] Assert at load that the backend's ML-KEM-768 key, ciphertext and shared
+  secret lengths equal the FIPS 203 values (1184, 2400, 1088, 32), and that
+  =GCRY_KEM_RAW_X25519='s encapsulation output is the ephemeral public key the
+  decapsulation side expects. A mismatch is a hard error, not a silent
+  reinterpretation.
+- [ ] Implement HKDF-SHA256 (RFC 5869) on top of the existing HMAC-SHA256.
+- [ ] Add the size constants and the FIPS 203 input check to the encapsulation
+  path.
+- [ ] Known-answer tests: NIST ACVP ML-KEM-768 key generation, encapsulation
+  and decapsulation; RFC 7748 X25519; RFC 5869 HKDF.
+- [ ] Negative tests: tampered ML-KEM ciphertext, invalid encapsulation key,
+  all-zero X25519 secret, wrong shared-secret order.
+- [ ] Interop check: compare the hybrid secret with OpenSSL 3.5's
+  =X25519MLKEM768= for a fixed key pair and ciphertext. OpenSSL is a test
+  oracle, not a runtime dependency.
+
+Acceptance: the KATs pass on x86_64 and aarch64; the hybrid secret matches
+OpenSSL; no new runtime dependency beyond libgcrypt.
+
+** Phase 2a: layered garbling (issue #3)
+
+- [ ] Implement =g1=, =g2=, =g3= and their inverses.
+- [ ] Test every length from 0 to 256, and that =g2= and =g3= are not their
+  own inverse at length 3 and above.
+
+Acceptance: every transform round-trips for lengths 0-256; =g2= and =g3= are
+not involutions at length 3 and above; no length is rejected; the docs call the
+stages obfuscation, not encryption.
+
+** Phase 2b: BWK5-HYB envelope (issue #4)
+
+- [ ] Refactor the version check into a dispatch table without changing BWK3
+  behaviour. The existing vectors must still pass.
+- [ ] Parse and serialise the HYB body, including the flags, fingerprint,
+  commitment and length checks.
+- [ ] Implement the key schedule and the associated-data rule.
+- [ ] Wire =g1= into the payload, =g2= into the inner Base64 and =g3= into the
+  body.
+- [ ] Test that a missing, doubled or wrong garble stage is refused.
+- [ ] Implement seal and open with a recipient key pair.
+- [ ] Add the fingerprint check and the commitment check before AEAD.
+- [ ] Add BWK5-HYB vectors. The seal path is randomised by the KEM, so the
+  vectors pin the open path from a fixed secret key and ciphertext; the seal
+  path is covered by a KEM KAT and a round-trip. If the backend exposes its
+  randomness, add a deterministic seal vector too.
+- [ ] Measure key generation, encapsulation, decapsulation, seal and open on
+  named hardware, and publish the numbers with the release.
+
+Acceptance: the three garble stages are in place; round-trip for empty,
+1-byte, 1 KiB and 1 MiB payloads; every single-bit change in the header, KEM
+material, commitment, nonce, ciphertext and tag is refused; a different
+recipient key is refused; an unknown suite is refused; no plaintext is
+returned before the tag verifies.
+
+** Phase 3: API, CLI and key ring (issue #5)
+
+- [ ] Add the recipient key arguments to =seal-envelope=, =open-envelope=,
+  =generate-token=, =decrypt-token=, =encrypt-object= and =decrypt-object=.
+- [ ] Add recipient entries to the key ring and enforce "one shape per entry".
+- [ ] Require the public half on open and test that a secret-only input is
+  refused.
+- [ ] Add =keygen --pq=, =key inspect=, =--recipient-public-key-file= and
+  =--recipient-key-file=.
+- [ ] Keep the refusal uniform: unknown key id, missing entry, retired entry,
+  fingerprint mismatch, bad commitment, wrong key and tampering are one
+  message. Use a fixed placeholder key pair, generated at startup, for an
+  unresolvable key id.
+- [ ] Document the memory-wiping limit and keep secret keys out of process
+  arguments and logs.
+
+Acceptance: a CLI round-trip with a recipient key; a key-id/fingerprint
+mismatch is refused; no secret appears in =ps=, shell history or an error
+message.
+
+** Phase 4: BWK5-SYM and migration (issue #6)
+
+- [ ] Wrap the existing symmetric body with suite =0x01= and the new
+  associated-data rule.
+- [ ] Add =open-legacy-envelope= and =--format bwk3= as the only way to read
+  BWK3. Default =open-envelope= refuses BWK3.
+- [ ] Add =bewaking migrate= and the =reseal-envelope= helper.
+- [ ] Keep the BWK3 vectors as legacy-open tests; add a test that the default
+  opener refuses them.
+- [ ] Add a test that a BWK5 body cannot be opened by the BWK3 reader and the
+  other way round.
+
+Acceptance: old data opens only through the explicit legacy path; new data is
+BWK5; migration reports every success and every failure; no silent fallback.
+
+** Phase 5: docs, vectors, review, release (issue #7)
+
+- [ ] Move the normative parts of this document into [[file:wire.org][Wire format
+  specification]] and add =resources/vectors/bwk5-vectors.json=.
+- [ ] Update README, the documentation index, security, tokens, sealing,
+  primitives, CLI, installation and VISION.
+- [ ] Write a second implementation (Python with OpenSSL 3.5, or Rust) that
+  opens the vectors without reading the Guile source. Publish the result.
+- [ ] External cryptographic review. Fix every finding that is not explicitly
+  accepted with a written reason.
+- [ ] Release =2.0.0=; keep 1.x security fixes for BWK3 for the stated window.
+
+Acceptance: two independent implementations agree on the vectors; the docs
+build; the suite is green; the review is signed off.
+
+** Phase 6: after BWK5
+
+- ML-DSA-65 signatures for sender authentication, as a new suite or a new
+  envelope version.
+- An X-Wing suite if the review prefers its SHA3-256 combiner.
+- Hardware-backed key storage and a key-rotation story for recipient keys.
+- A handle-based cookie token for deployments that need hybrid material but a
+  small cookie.
+
+* Test plan
+:PROPERTIES:
+:CUSTOM_ID: test-plan
+:END:
+
+- *Known answers:* NIST ACVP ML-KEM-768, RFC 7748 X25519, RFC 5869 HKDF, and
+  the existing AES-CBC/GCM vectors.
+- *Garbling:* g1, g2 and g3 round-trip for every length 0..256 and random
+  ASCII; the inverse functions; a missing or doubled stage is refused.
+- *Round trips:* both suites; empty, small, 1 KiB and 1 MiB payloads; UTF-8
+  text; every token field present and missing.
+- *Negative:* wrong secret key, wrong key id, a secret-only open input,
+  fingerprint mismatch, commitment mismatch, tampered KEM ciphertext, tampered
+  X25519 public key, tampered header, tampered nonce, tampered tag, unknown
+  suite, non-zero flags, truncated body, trailing bytes, non-canonical Base16,
+  a BWK3 envelope through the BWK5 opener.
+- *Interop:* OpenSSL 3.5 =X25519MLKEM768= for the hybrid secret; a second
+  implementation for the full envelope.
+- *Property:* ~string-ungarble(string-garble(s))~ returns ~s~ for random
+  strings; Base16 round-trips; no plaintext before the tag; sealing twice gives
+  different bytes.
+- *Fuzz:* the envelope parser and the body parser with random and mutated
+  input; no crash, no unbounded allocation, no plaintext.
+- *Performance:* key generation, encapsulation, decapsulation, seal and open,
+  with the payload sizes above, on named hardware.
+- *Packaging:* Guix, Nix and Docker builds; =bwk5-available?= on libgcrypt
+  1.11 and 1.12; a clean error when the library is too old.
+- *Security:* constant-time commitment and fingerprint comparison; refusal
+  uniformity; no key material in messages; no secret on a command line.
+
+* Packaging
+:PROPERTIES:
+:CUSTOM_ID: packaging
+:END:
+
+- *libgcrypt.* The KEM API arrived in 1.11, but the final FIPS 203 ML-KEM
+  parameter sets and the current interop fixes are in the 1.12 line. Require
+  1.12.4 or newer for BWK5, and keep =bwk5-available?= false on older
+  libraries. The Guix channel currently pins 1.11.0; the plan must bump the
+  package or add a =libgcrypt-next= input, and update =default.nix=,
+  =flake.nix=, =manifest.scm=, =channels.scm=, =Dockerfile= and =packaging/=
+  together.
+- *OpenSSL.* 3.5 or newer is a test dependency for the interop check. It is not
+  a runtime dependency; the project still spawns no subprocess.
+- *Guile.* 3.0, as today. The FFI bindings use =(system foreign)=, which is
+  already a dependency.
+- *No new Scheme library.* HKDF and the envelope logic are small enough to
+  write in the project, with KATs. A new dependency needs a reason the standard
+  library cannot meet, an MIT-compatible licence and a pin.
+- *Fallback.* If libgcrypt cannot be moved in time, evaluate liboqs. It is a
+  second C dependency, a second RNG and a larger build surface; prefer the
+  libgcrypt bump.
+
+* Open questions
+:PROPERTIES:
+:CUSTOM_ID: open-questions
+:END:
+
+1. *Release shape.* =2.0.0= with BWK5 as the default writer (recommended), or
+   =1.1.0= with BWK5 opt-in and BWK3 still the default?
+2. *Legacy read.* A separate =open-legacy-envelope= (recommended) or a
+   =#:accept-legacy?= keyword on =open-envelope=?
+3. *Combiner.* RFC 10024 concatenation plus HKDF-SHA256 (recommended), or the
+   X-Wing SHA3-256 combiner? Both use the same key sizes; the suite id would
+   change.
+4. *Cookie policy.* BWK5-HYB only for objects and files, BWK5-SYM for cookies
+   (recommended), or build the handle-based token now?
+5. *Key id.* Fingerprint-derived default (recommended) or user-chosen labels
+   only?
+6. *libgcrypt.* Bump to 1.12.4 in Guix/Nix (recommended) or vendor a KEM
+   implementation?
+7. *Sender authentication.* Defer to a future ML-DSA suite (recommended), or
+   add a pre-shared sender key to BWK5 now?
+8. *Fingerprint length.* 16 bytes (recommended) or 8 bytes to save 16 hex
+   characters?
+9. *Commitment.* A 16-byte HMAC (recommended) or rely on the GCM tag alone?
+10. *Key file.* Text with hex (recommended) or raw binary?
+
+* Decisions
+:PROPERTIES:
+:CUSTOM_ID: decisions
+:END:
+
+These are the decisions this draft makes. They are recorded here so a reviewer
+can disagree with one without re-reading the whole document.
+
+- *D1: Hybrid from day one.* BWK5-HYB is X25519 + ML-KEM-768, not ML-KEM
+  alone and not a "PQC later" flag.
+- *D2: ML-KEM first.* The shared secret is =ss_mlkem || ss_x25519=, matching
+  RFC 10024 and the FIPS derivation order.
+- *D3: KDF, not concatenation.* HKDF-SHA256 with a transcript, a salt and
+  domain-separated labels.
+- *D4: Suite in the body.* The suite identifier is authenticated associated
+  data, not a negotiable header field.
+- *D5: Keep the pipeline.* AES-256-CBC inside, three garbling stages,
+  AES-256-GCM outside, Base16 on the envelope.
+- *D6: One KEM secret, two derived keys.* BWK5-HYB derives the inner and outer
+  keys from one shared secret. The two-key separation of BWK3 applies to
+  BWK5-SYM, where the two keys are independent. A deployment that needs
+  independent custody in HYB mode uses two envelopes or a future two-KEM
+  suite.
+- *D7: Explicit legacy path.* No automatic fallback from BWK5 to BWK3.
+- *D8: Three garbling stages.* =g1= on the payload, =g2= on the inner Base64,
+  =g3= on the body. They preserve length and are obfuscation, not extra
+  encryption.
+
+* References
+:PROPERTIES:
+:CUSTOM_ID: references
+:END:
+
+- [[https://www.rfc-editor.org/rfc/rfc10024.html][RFC 10024: Post-Quantum
+  Traditional (PQ/T) Hybrid Key Agreement Mechanisms for TLS 1.3]] -- the
+  =X25519MLKEM768= group, its byte order and its 64-byte shared secret.
+- [[https://doi.org/10.6028/NIST.FIPS.203][FIPS 203: Module-Lattice-Based
+  Key-Encapsulation Mechanism Standard]] -- ML-KEM-768.
+- [[https://www.rfc-editor.org/rfc/rfc7748.html][RFC 7748: Elliptic Curves for
+  Security]] -- X25519.
+- [[https://www.rfc-editor.org/rfc/rfc5869.html][RFC 5869: HMAC-based
+  Extract-and-Expand Key Derivation Function]] -- HKDF.
+- [[https://www.rfc-editor.org/rfc/rfc9180.html][RFC 9180: Hybrid Public Key
+  Encryption]] -- the base-mode design this envelope resembles.
+- [[https://www.rfc-editor.org/rfc/rfc2119.html][RFC 2119]] -- the requirement
+  words used here.
+- [[https://www.youtube.com/watch?v=_MoRcYLN-7U][Computerphile: Post Quantum
+  Cryptography]] -- the background video linked from the issue.
+- [[https://docs.openssl.org/master/man7/EVP_PKEY-MLX-KEM/][OpenSSL:
+  EVP_PKEY-MLX-KEM]] -- the hybrid key type used as an interop oracle.
+- [[https://gnupg.org/software/libgcrypt/][libgcrypt]] -- the KEM API
+  (=gcry_kem_keypair=, =gcry_kem_encap=, =gcry_kem_decap=) and the
+  =GCRY_KEM_MLKEM768= algorithm.
+
+* Document history
+:PROPERTIES:
+:CUSTOM_ID: document-history
+:END:
+
+- 2026-12-09: First draft. Design and implementation plan for issue #1. No code
+  yet.
+- 2026-12-09: Added the three garbling stages and split the work into issues
+  #2-#7.

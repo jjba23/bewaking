@@ -48,6 +48,17 @@ test suite, so the compatibility is checked without needing OpenSSL installed.
 
 The outer, authenticating layer is AES-256-GCM.
 
+*** Post-quantum build (planned)
+:PROPERTIES:
+:CUSTOM_ID: post-quantum-build
+:END:
+
+BWK5 is a design draft, not part of this release. When it ships, the hybrid
+mode will need libgcrypt 1.12.4 or newer for final ML-KEM and its KEM API; the
+current release runs on the 1.11.0 that the Guix channel pins. The library will
+report =bwk5-available?= false on an older libgcrypt rather than fail at run
+time. See [[file:bwk5.org][BWK5: hybrid post-quantum envelopes]].
+
 ** Development and testing dependencies
 :PROPERTIES:
 :CUSTOM_ID: development-and-testing-dependencies

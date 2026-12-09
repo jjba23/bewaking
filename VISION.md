@@ -12,8 +12,8 @@ about where that answer should go next.
 
 The library is about 3,400 lines of Guile in four modules — `crypto.scm` for the
 primitives, `bewaking.scm` for tokens, objects and envelopes, `password.scm` for
-strength and storage, `cli.scm` for the command line — behind ten Org documents
-totalling roughly 1,900 lines and five unit specs under `test/veritas/unit/`.
+strength and storage, `cli.scm` for the command line — behind eleven Org documents
+totalling roughly 3,500 lines and five unit specs under `test/veritas/unit/`.
 
 What exists, concretely:
 
@@ -80,8 +80,17 @@ the obfuscation.
    expires, without turning every verification into a database read, and the
    trade-off is a documented design decision rather than an omission.
 
+6. **The envelope survives the quantum transition.** A recipient public key
+   mode built on X25519 + ML-KEM-768 lets a sender seal to a key it has never
+   shared a secret with, while the existing symmetric tokens keep working.
+
 ## Features that are in scope and not built yet
 
+- **Post-quantum recipient mode (BWK5).** X25519 + ML-KEM-768, HKDF-SHA256, and
+  the same AES-CBC/garble/AES-GCM pipeline with three garbling stages, so a
+  sender can seal to a public key without a shared secret first. The hard part is not the KEM; it is the
+  size budget, the key file format, and a migration that never silently
+  downgrades a token. The design is in `docs/bwk5.org`.
 - **Known-answer test vectors.** `seal-envelope` already takes a `random-source`
   whose docstring names its purpose: reproducing an envelope exactly, "in a test
   vector, or a compatibility check". What is missing is the file. The hard part is

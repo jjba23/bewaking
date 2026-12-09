@@ -379,4 +379,11 @@ fields is malformed rather than "an older shape". The known format versions are
 exposed as ~readable-seal-format-versions~, and today that list holds exactly one
 entry.
 
+A successor, BWK5, is in design. It keeps this envelope shape and the same
+pipeline with two more garbling stages, adds a suite byte and a hybrid
+X25519 + ML-KEM-768 mode, and keeps
+BWK3 readable only through an explicit legacy path during migration. Until
+then, BWK3 remains the only format. See
+[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]] (design draft).
+
 ----------------

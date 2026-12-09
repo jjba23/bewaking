@@ -41,6 +41,31 @@ https://jointhefreeworld.org/api-docs/bewaking/index.html
 
 ----------------
 
+* Post-quantum roadmap
+:PROPERTIES:
+:CUSTOM_ID: post-quantum
+:END:
+
+BWK3 is built from symmetric primitives, and AES-256 is not broken by Shor's
+algorithm. The post-quantum gap appears when a sender needs a recipient's
+public key, because that is a public-key operation. BWK5 is the planned
+envelope for that world: a hybrid X25519 + ML-KEM-768 secret, HKDF-SHA256, and
+the same AES-256-CBC, three garbling stages, AES-256-GCM and Base16 pipeline.
+
+#+begin_src text
+shared secret = ML-KEM-768 shared secret || X25519 shared secret   (64 bytes)
+#+end_src
+
+BWK5 keeps =string-garble= as the first of three garbling stages: the payload,
+the inner Base64 seal and the final Base16 body are each permuted by a
+different reversible transform.
+
+BWK5 is a *design draft*, not released behaviour. The full design, the wire
+layout, the size budget and the phased implementation plan are in
+[[file:docs/bwk5.org][BWK5: hybrid post-quantum envelopes]].
+
+----------------
+
 * Quick start
 :PROPERTIES:
 :CUSTOM_ID: quick-start
@@ -106,6 +131,7 @@ others where a topic continues:
 | [[file:docs/tokens.org][Tokens and payloads]] | What a token is, the double encryption pipeline, the payload fields and the token API. |
 | [[file:docs/sealing.org][Sealed envelopes and key rotation]] | The BWK3 format, the on-disk sealed file, authenticated metadata, reproducible sealing and rotation. |
 | [[file:docs/wire.org][Wire format specification]] | The normative bytes of every layer, and the vectors that pin them. |
+| [[file:docs/bwk5.org][BWK5: post-quantum envelopes]] | The design draft for hybrid X25519 + ML-KEM-768 envelopes, including the implementation plan and size budget. |
 | [[file:docs/cli.org][Command-line interface]] | Key generation, token, object and password commands, key sources and exit codes. |
 | [[file:docs/primitives.org][Cryptographic primitives]] | Base16/Base64, HMAC, PBKDF2, Argon2id, AES-GCM and OpenSSL interoperability. |
 | [[file:docs/passwords.org][Passwords]] | Strength scoring and generation, plus Argon2id PHC storage and verification. |

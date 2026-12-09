@@ -66,6 +66,17 @@ keys themselves are what =BEWAKING_ENCRYPTION_KEY= and =BEWAKING_SIGNING_KEY=
 hold. [[file:security.org::#choosing-and-keeping-keys][Choosing and keeping keys]]
 explains what makes a key weak and when to rotate one.
 
+*** Post-quantum keys (planned)
+:PROPERTIES:
+:CUSTOM_ID: post-quantum-keys
+:END:
+
+BWK5 is a design draft. It will add =keygen --pq= for a recipient key pair and
+=key inspect= for its key id and fingerprint, plus
+=--recipient-public-key-file= and =--recipient-key-file= for sealing and
+opening. The secret file stays =0600= and the public file can be shared. See
+[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]].
+
 ** Tokens
 :PROPERTIES:
 :CUSTOM_ID: tokens

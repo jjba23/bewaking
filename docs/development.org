@@ -106,6 +106,10 @@ The user guide is split across [[file:index.org][docs/]], one document per topic
 The generated API reference is separate from it and describes each exported
 binding.
 
+The BWK5 design and its phased test plan are in
+[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]]. They are not part of the
+current suite until the format ships.
+
 Generate the technical API documentation (requires ~guile-dokgen~ and
 ~texinfo~; both come from the channels ~channels.scm~ pins, so ~maak docs~
 enters that environment itself):

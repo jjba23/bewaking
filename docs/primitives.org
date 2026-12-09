@@ -26,6 +26,10 @@ operations the higher-level API is composed from.
 | ~constant-time-equal?= a b~ | Byte comparison whose running time does not depend on where two values differ |
 | ~condition-message= key args~ | Human-readable text for an exception caught as a key and argument list |
 
+BWK5 plans two more reversible garble stages, =string-garble-2= and
+=string-garble-3=, on top of =string-garble=. They are obfuscation, not
+encryption; see [[file:bwk5.org::#layered-garbling][Layered garbling]].
+
 #+begin_src scheme
 (encrypt-payload "mysecretdata" "mysecretkey")
 ;; => a base64 string starting with "U2FsdGVkX1+..."
@@ -125,5 +129,28 @@ derivations, and the Argon2id derivation against the RFC 9106 test vector.
 The layers above composed into an envelope are pinned by the known-answer
 vectors in [[file:../resources/vectors/bwk3-vectors.json][resources/vectors]],
 specified in [[file:wire.org][Wire format specification]].
+
+* Post-quantum primitives (planned)
+:PROPERTIES:
+:CUSTOM_ID: post-quantum-primitives
+:END:
+
+BWK5 will add these primitives to the native layer. The names are working
+names, not a released API.
+
+| Primitive                        | Role                                                   |
+|----------------------------------+--------------------------------------------------------|
+| ML-KEM-768 key pair              | FIPS 203 lattice KEM, the post-quantum half            |
+| ML-KEM-768 encapsulate / decapsulate | the ciphertext and the 32-byte shared secret       |
+| X25519                           | the classical half, RFC 7748                           |
+| HKDF-SHA256                      | RFC 5869 extract-and-expand over the 64-byte secret   |
+
+They come from libgcrypt's KEM API (=gcry_kem_*= with =GCRY_KEM_MLKEM768= and
+=GCRY_KEM_RAW_X25519=), bound with Guile's FFI in the same style as the
+existing cipher and KDF bindings. HKDF is built on the HMAC-SHA256 the module
+already uses, so there is no new Scheme dependency.
+
+None of these are exported yet. The exact key schedule, the sizes and the test
+vectors are in [[file:bwk5.org][BWK5: hybrid post-quantum envelopes]].
 
 ----------------
