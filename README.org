@@ -71,7 +71,8 @@ Bewaking is designed to fail closed:
 The threat model, key handling and the honest limits are in
 [[file:docs/security.org][the security model]]. The audit status is stated
 plainly there and in the release notes: implemented twice and pinned by vectors,
-not reviewed by an outside cryptographer.
+not reviewed by an outside cryptographer. Report a vulnerability privately, not
+in a public issue: [[file:SECURITY.md][SECURITY.md]].
 
 * Verification
 :PROPERTIES:
