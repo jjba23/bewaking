@@ -287,7 +287,8 @@ BWK5.<key-id>.<created-at>.<expires-at>.<body>
 
 - =BWK5= is the envelope version. A reader MUST reject any other version before
   it parses anything else. The version is not negotiated.
-- =<key-id>= is a non-empty label with no dot and no whitespace, at most 128
+- =<key-id>= is a non-empty label with no dot, no whitespace and no control
+  characters, at most 128
   bytes. For a recipient key it SHOULD be a human label such as =pq-2026a=; the
   body carries the fingerprint that actually binds the key.
 - =<created-at>= and =<expires-at>= keep their BWK3 meaning. =-= means no
@@ -1019,40 +1020,61 @@ that is a question for [[#open-questions][Open questions]].
 :CUSTOM_ID: measurements
 :END:
 
-These are measured, not modelled: =(bewaking bwk5)= and the primitives below it,
-one thread, one process, libgcrypt 1.12.4 and Guile 3.0.11 on an AMD Ryzen 5
-7640U. The timed body is the operation alone, with a warm-up run first and no
-I/O; the mean and the best of the runs are both listed because a Guile garbage
-collection lands inside some runs and moves the mean, while the best is what a
-quiet process sees.
+These are measured, not modelled. The reproducible benchmark is
+[[file:../benchmark/benchmark.scm][benchmark/benchmark.scm]], and
+[[file:../benchmark/results.org][benchmark/results.org]] records a run on
+Guile 3.0.11, libgcrypt 1.12.4 and an AMD Ryzen 5 7640U, one thread and one
+process. The file prints the environment it ran in and the command that
+produced it, so a number can be checked against the machine that produced it.
+The library is called directly: process startup and CLI parsing are outside
+every number.
 
-| Operation                       | Mean ms | Best ms | Runs |
-|---------------------------------+---------+---------+------|
-| hybrid key pair generation      |    2.98 |    2.79 |   20 |
-| X25519 key pair generation      |    0.13 |    0.12 |   50 |
-| hybrid encapsulation            |    0.33 |    0.29 |  200 |
-| hybrid decapsulation            |    0.52 |    0.46 |  200 |
-| seal, 256-byte payload          |    0.51 |    0.43 |  200 |
-| open, 256-byte payload          |    0.30 |    0.26 |  200 |
+Each row is one call after three warm-up calls. The minimum is what a quiet
+process sees; the median is the typical call. A Guile garbage collection lands
+inside some runs, which is why the results file also carries the mean. The
+table quotes a selection; the file has every row and its run count.
 
-A second run on the same machine put seal at 0.69 ms mean and open at 0.34 ms
-mean, which is the run-to-run spread to expect from these numbers. They are a
-guide to the order of magnitude, not a promise.
+| Operation                            | Payload | Min ms | Median ms |
+|--------------------------------------+---------+--------+-----------|
+| seal BWK5-SYM (PBKDF2)               |     0 B |  3.505 |     3.673 |
+| open BWK5-SYM (PBKDF2)               |     0 B |  3.500 |     3.652 |
+| seal BWK5-SYM (PBKDF2)               |   1 KiB |  3.633 |     3.736 |
+| open BWK5-SYM (PBKDF2)               |   1 KiB |  3.614 |     3.704 |
+| seal BWK5-SYM (PBKDF2)               |   1 MiB | 111.890 |   116.851 |
+| open BWK5-SYM (PBKDF2)               |   1 MiB | 138.789 |   158.574 |
+| seal BWK5-SYM (Argon2id, 8 MiB)      |   256 B |  6.928 |     7.730 |
+| open BWK5-SYM (Argon2id, 8 MiB)      |   256 B |  6.475 |     6.935 |
+| seal BWK5-HYB                        |     0 B |  0.437 |     0.534 |
+| open BWK5-HYB                        |     0 B |  0.271 |     0.322 |
+| seal BWK5-HYB                        |   1 KiB |  0.578 |     0.820 |
+| open BWK5-HYB                        |   1 KiB |  0.398 |     0.544 |
+| generate-token (BWK5-SYM)            |   small |  3.767 |     4.151 |
+| decrypt-token (BWK5-SYM)             |   small |  3.786 |     4.534 |
+| hybrid key pair (X25519 + ML-KEM-768)|       - |  3.254 |     3.309 |
+| X25519 key pair                      |       - |  0.136 |     0.145 |
+
+The 1.2.0 run of an earlier, HYB-only benchmark put seal at 0.51 ms mean and
+open at 0.30 ms mean for a 256-byte payload; the benchmark above is the current
+record and the one to reproduce.
 
 What the table says about the design:
 
-- *Key generation costs about ten times an envelope.* Three milliseconds is a
-  key ceremony, not a request. A deployment that generates a recipient key pair
-  per request has chosen the wrong shape; one that does it once and seals
-  envelopes is fine.
-- *Sealing and opening are dominated by the KEM, not by the payload.* The seal
-  adds the inner CBC, three garble passes, the outer GCM and the size of the
-  payload to 0.33 ms of encapsulation; a 1 MiB payload is the case where the
-  cipher and the permutations start to matter, and it is the case the suite
-  round-trips rather than measures.
-- *The hybrid is cheap enough to be the default once the format is the default.*
-  Nothing here argues for keeping BWK5-HYB off a request path; the size budget,
-  not the speed, is what keeps it out of cookies.
+- *Key generation is a ceremony, not a request.* About 3.3 ms for a hybrid pair
+  is ten times an envelope. A deployment that generates a recipient key pair per
+  request has chosen the wrong shape; one that does it once and seals envelopes
+  is fine.
+- *The symmetric suite is dominated by its two PBKDF2 derivations, not the
+  payload.* Ten thousand iterations on each of the two layers cost about 3.5 ms
+  whatever the payload is, until the cipher and the three permutations take over
+  around a megabyte. Argon2id at 8 MiB adds about 3 ms per layer, which is the
+  point of the memory-hard option.
+- *The hybrid suite is dominated by the KEM.* Sealing a 1 KiB payload costs
+  about 0.6 ms and opening it about 0.4 ms; the payload is a rounding error
+  until it is large.
+- *A megabyte is a file, not a cookie.* A 1 MiB symmetric envelope costs about a
+  tenth of a second in the cipher and the permutations, and the hybrid material
+  puts it out of a cookie at any size. The 1 MiB case is a round-trip test, not
+  a carrier recommendation.
 
 * Security considerations
 :PROPERTIES:

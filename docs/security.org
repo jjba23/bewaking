@@ -106,10 +106,17 @@ And the one thing this cannot do:
   =--max-kdf-iterations=) — instead of paying it. A crafted token naming 4 GiB
   and four billion passes is refused in microseconds, with the same unspecific
   message as any other envelope that will not open, so the bound is not an
-  oracle either. The same rule covers a password hash a verifier is handed:
+  oracle either. The same ceiling applies to the inner seal's recorded cost: a
+  BWK5-SYM or BWK3 envelope reaches it only after the outer tag, so a body the
+  reader accepts still cannot make it pay an inner Argon2id cost above the
+  ceiling. The same rule covers a password hash a verifier is handed:
   parameters outside what Argon2id can honour, or above =#:max-memory-kib= /
   =#:max-iterations=, make it an unverifiable hash rather than an error or an
   allocation.
+- *An input that cannot be a header is refused.* The key id is part of the
+  authenticated header, so it is checked before it is used: a dot, whitespace or
+  a control character is refused, and a reader never writes a label it could not
+  have produced into a log.
 - *A refusal is not an oracle.* An unknown key id, a missing keyring entry, a
   retired or not-yet-active key, a wrong key and an altered body all raise the
   same error, and the attempt is made with a placeholder key rather than

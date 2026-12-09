@@ -66,6 +66,12 @@ keys themselves are what =BEWAKING_ENCRYPTION_KEY= and =BEWAKING_SIGNING_KEY=
 hold. [[file:security.org::#choosing-and-keeping-keys][Choosing and keeping keys]]
 explains what makes a key weak and when to rotate one.
 
+=--encryption-key= and =--signing-key= are accepted for compatibility, but they
+put the key in the process list and the shell history; the command prints a
+warning when either is used. Pass the file or the environment variable instead.
+The same applies to =--token=, which is a bearer secret: =--token-file= keeps it
+out of both.
+
 *** Post-quantum keys
 :PROPERTIES:
 :CUSTOM_ID: post-quantum-keys

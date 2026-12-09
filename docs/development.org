@@ -150,6 +150,30 @@ Current coverage includes:
 
 ----------------
 
+* Benchmarking
+:PROPERTIES:
+:CUSTOM_ID: benchmarking
+:END:
+
+The reproducible benchmark is [[file:../benchmark/benchmark.scm][benchmark/benchmark.scm]].
+It measures the library calls directly -- envelopes at several payload sizes,
+the token pipeline and key generation -- and prints an Org document with the
+machine, Guile and libgcrypt versions beside the times:
+
+#+begin_src shell
+guix shell -m manifest.scm -- guile -L ./src \
+  benchmark/benchmark.scm > benchmark/results.org
+#+end_src
+
+=maak benchmark= runs the same script for a quick look.
+[[file:../benchmark/results.org][benchmark/results.org]] is one recorded
+run, not a promise; re-run it on your machine. The minimum is what a quiet
+process sees and the median is the typical call. Process startup, CLI parsing
+and I/O are outside every number, and a 1 MiB hybrid envelope is a round-trip
+test rather than a timing one.
+
+----------------
+
 * Documentation
 :PROPERTIES:
 :CUSTOM_ID: documentation

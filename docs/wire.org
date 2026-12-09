@@ -93,7 +93,8 @@ Base16 and therefore contains no dot, so splitting on =.= is unambiguous.
 - =BWK3=, the *envelope format version*. A reader MUST reject any other version
   tag. There is no negotiation, no downgrade and no auto-detection: the version
   is checked before anything else is parsed.
-- =<key-id>=, a non-empty label with no dot and no whitespace, naming the key
+- =<key-id>=, a non-empty label with no dot, no whitespace and no control
+  characters, naming the key
   pair the sealer used. It is not secret; it is what makes rotation possible.
   A reader MUST refuse an envelope whose key id breaks that rule rather than
   report a label the writer could not have produced.

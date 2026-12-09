@@ -6,113 +6,94 @@
 
 [[./badges/bewaking.svg]] [[./badges/scheme-guile.svg]] [[./badges/gnu-guix.svg]] [[./badges/license-mit.svg]]
 
-#+attr_html: :width 160 :alt Bewaking logo
+#+attr_html: :width 96 :alt Bewaking logo
 [[file:logo.svg]]
 
-- 📖 *API reference:* [[https://jointhefreeworld.org/api-docs/bewaking/index.html][Bewaking API reference]]
+Bewaking is a Guile Scheme library and command-line tool for authenticated
+tokens, sealed objects and password handling. It provides:
 
-bewaking provides functionalities to (double) encrypt and decrypt data, aided by a custom obfuscation algorithm.
+- a versioned, authenticated envelope (=BWK5=) with a symmetric suite
+  (=BWK5-SYM=, the default) and a hybrid post-quantum suite (=BWK5-HYB=,
+  X25519 + ML-KEM-768);
+- key rotation by key id, with =not-before= / =not-after= windows;
+- expiring tokens, on-disk sealed files and a small owner/permission model;
+- password strength measurement and Argon2id PHC storage and verification.
 
-It also provides a domain-specific language (DSL) to be used for authorization, authentication and token generation for your Guile Scheme projects, including a simple user permission system, and a password-strength module to measure, classify and generate passwords without leaving Guile.
+All cryptography runs inside the Guile process. Bewaking spawns no subprocess,
+needs no external command-line tool at runtime, and produces the same payload
+layout as ~openssl enc -aes256 -pbkdf2~.
 
-If you like my work, please support me by [[https://bmc.link/jjbigorra][buying me a cup of coffee ☕]] so I can continue with a lot of motivation.
-
-----------------
-
-* About bewaking
+* Status
 :PROPERTIES:
-:CUSTOM_ID: about-bewaking
+:CUSTOM_ID: status
 :END:
 
-/bewaking/ means surveillance in the Dutch language.
+- The current release is 2.x. =BWK5= is the default writer and the only format
+  =open-envelope= accepts; =BWK3= is read through =open-legacy-envelope= in the
+  library or =--format bwk3= on the command line.
+- The format is specified in [[file:docs/wire.org][the wire format specification]], pinned by
+  vectors, and opened by an independent implementation. It has not had an
+  external cryptographic review.
+- =BWK5-SYM= is compact enough for cookies. =BWK5-HYB= is for sealed files,
+  objects and carriers where the KEM material fits.
+- The token payload under =BWK5= does not have its own vectors yet; that is the
+  one part of the format still pinned only by the envelope vectors.
 
-All of its cryptography (AES-256-CBC, AES-256-GCM, PBKDF2, Argon2id,
-HMAC-SHA256, Base16, Base64 and Base64url) runs inside the Guile process, so
-bewaking spawns no subprocesses, needs no external command-line tools, and
-produces the same payload layout as ~openssl enc -aes256 -pbkdf2~.
-
-The current envelope format is =BWK5=. Tokens and objects are sealed with
-=BWK5-SYM= by default, or with =BWK5-HYB= when a recipient key is given. =BWK3=
-data is still readable, but only through the explicit legacy path:
-=open-legacy-envelope= in the library or =--format bwk3= on the command line.
-=open-envelope= reads =BWK5= only and refuses =BWK3=, and anything else --
-including an unstructured string that merely looks like a token -- is refused
-rather than guessed at. There is no auto-detection and no fallback.
-
-You can find the technical Guile Scheme API documentation for Bewaking here:
-
-https://jointhefreeworld.org/api-docs/bewaking/index.html
-
-----------------
-
-* Post-quantum roadmap
+* Security
 :PROPERTIES:
-:CUSTOM_ID: post-quantum
+:CUSTOM_ID: security
 :END:
 
-The symmetric envelope is built from symmetric primitives, and AES-256 is not
-broken by Shor's algorithm. The post-quantum gap appears when a sender needs a
-recipient's public key, because that is a public-key operation. *BWK5-HYB closes
-it*, and it ships: seal a token or an object to a hybrid X25519 + ML-KEM-768
-public key, with no shared secret to distribute first.
+Bewaking is designed to fail closed:
+
+- Every envelope is authenticated by AES-256-GCM. The tag covers the header and,
+  for BWK5, every body byte before the ciphertext: the version, suite, key id,
+  timestamps, KDF identifier and parameters, salt and nonce. Editing any of them
+  breaks the tag.
+- The reader refuses an unknown version, an unknown suite, an unknown KDF id, a
+  non-canonical Base64url body, a truncated body and a non-zero flags byte before
+  it decrypts. There is no auto-detection, no fallback and no downgrade path.
+- A wrong key, an unknown or retired key id, a wrong-shape key-ring entry and
+  altered data produce one indistinguishable refusal. Expiry is the only distinct
+  answer, and only after the tag verifies.
+- The hybrid suite checks the recipient fingerprint and the key commitment in
+  constant time, refuses an all-zero X25519 shared secret, and checks that the
+  ML-KEM encapsulation key is canonical before encapsulating.
+- The Argon2id cost an inbound body records is bounded before it is paid, at the
+  outer layer and at the inner seal, so a crafted body cannot ask this process
+  for the 4 GiB the underlying primitive would accept.
+- A key passed as a command-line argument is warned about: the process list and
+  the shell history already hold it. Prefer =--encryption-key-file=,
+  =--signing-key-file=, =--token-file= or the =BEWAKING_*= environment variables.
+- The three garbling stages are fixed, public permutations. They are obfuscation,
+  not encryption, and are not counted as a security layer.
+
+The threat model, key handling and the honest limits are in
+[[file:docs/security.org][the security model]]. The audit status is stated
+plainly there and in the release notes: implemented twice and pinned by vectors,
+not reviewed by an outside cryptographer.
+
+* Verification
+:PROPERTIES:
+:CUSTOM_ID: verification
+:END:
 
 #+begin_src shell
-./bin/bewaking keygen --pq --out ./recipient.key --public-out ./recipient.pub
-./bin/bewaking token generate --owner-id 42 \
-  --recipient-public-key-file ./recipient.pub
+# The suite: 10 files, 68 suites, 230 tests.
+maak test
+
+# A second implementation, written from the specification, sharing no code.
+python3 resources/interop/bwk5_open.py
+
+# The reproducible benchmark and its recorded environment.
+guix shell -m manifest.scm -- guile -L ./src benchmark/benchmark.scm
 #+end_src
 
-Why it is built the way it is:
+The interop script opens the BWK5-HYB and BWK5-SYM vectors and refuses the
+tampered forms. [[file:benchmark/results.org][benchmark/results.org]] is one
+recorded run of the benchmark; re-run it on your machine for your own numbers.
 
-- *Hybrid, not lattice-only.* The envelope needs both halves broken, so a new
-  classical attack on ML-KEM and a quantum attack on X25519 each leave the other
-  standing. The two secrets are mixed with HKDF-SHA256, never concatenated into
-  a key.
-- *The whole envelope is authenticated, header included.* The transcript covers
-  the version, the key id, both timestamps, the key fingerprint and both KEM
-  shares, so a body moved under another header, another recipient or another key
-  id derives different keys and fails.
-- *Committed to one key.* A 16-byte HMAC commitment is checked in constant time
-  before the cipher runs, because AES-GCM alone is not key-committing.
-- *One refusal, and no plaintext early.* A wrong key, a mismatched key pair, a
-  bad commitment and altered data all give the same message; nothing is
-  decrypted before the outer tag verifies, and expiry is the only answer that
-  differs, because it is only reachable by someone who could already open the
-  envelope.
-- *Two implementations agree.* A Python reader written from the specification,
-  sharing no code with this one, opens the published vectors and checks the
-  fingerprint, the commitment and the associated data:
-  [[file:resources/interop/README.org][resources/interop]].
-- *Pinned, not promised.* Published vectors, round-trips from an empty payload to
-  1 MiB, a flipped bit refused in every region of the body and every header
-  field, and measured cost: under a millisecond to seal or open on an ordinary
-  laptop, about three to generate a key pair.
-
-#+begin_src text
-shared secret = ML-KEM-768 shared secret || X25519 shared secret   (64 bytes)
-#+end_src
-
-BWK5 keeps =string-garble= as the first of three garbling stages: the payload,
-the inner Base64 seal and the final Base64url body are each permuted by a
-different reversible transform. The body is Base64url rather than Base16, which
-is two thirds of the size and still needs no escaping anywhere.
-
-Version 2.0.0 makes =BWK5= the default format. =BWK5-SYM= is the default for
-tokens and objects; =BWK5-HYB= is opt-in per call and uses the recipient key
-files and the CLI round-trip: =keygen --pq=, =key inspect=,
-=--recipient-public-key-file= and =--recipient-key-file=. The symmetric suite
-also has its own pinned vectors and an independent reader, and both suites are
-specified in [[file:docs/wire.org][the wire format specification]].
-
-A 1.x deployment reads its old data with =open-legacy-envelope= or
-=--format bwk3=, and rewrites it with =reseal-envelope= or =bewaking migrate=.
-The 1.x line keeps receiving BWK3 security fixes. The full design, the size
-budget, the measurements and the phased implementation plan are in
-[[file:docs/bwk5.org][BWK5: hybrid post-quantum envelopes]].
-
-----------------
-
-* Quick start
+* Installation and quick start
 :PROPERTIES:
 :CUSTOM_ID: quick-start
 :END:
@@ -157,11 +138,80 @@ budget, the measurements and the phased implementation plan are in
 (is-token-expired? #:token payload)                     ; => #f
 #+end_src
 
-Turning this into a login and protected routes is a thin layer on top of the
-token API; see [[file:docs/web.org::#using-bewaking-in-a-web-application][Using bewaking in a web
-application]].
+The same flow at the command line, with the keys kept in files rather than in
+the process list:
 
------------------
+#+begin_src shell
+TOKEN=$(./bin/bewaking token generate --owner-id 42 \
+  --encryption-key-file ./encryption.key --signing-key-file ./signing.key)
+
+./bin/bewaking token decrypt --token-file <(printf '%s\n' "$TOKEN") \
+  --encryption-key-file ./encryption.key --signing-key-file ./signing.key
+#+end_src
+
+Turning this into a login and protected routes is a thin layer on top of the
+token API; see [[file:docs/web.org::#using-bewaking-in-a-web-application][Using
+bewaking in a web application]].
+
+* The post-quantum suite
+:PROPERTIES:
+:CUSTOM_ID: post-quantum
+:END:
+
+The symmetric envelope is built from symmetric primitives, and AES-256 is not
+broken by Shor's algorithm. The post-quantum gap appears when a sender needs a
+recipient's public key, because that is a public-key operation. =BWK5-HYB= closes
+it: seal a token or an object to a hybrid X25519 + ML-KEM-768 public key, with
+no shared secret to distribute first.
+
+#+begin_src shell
+./bin/bewaking keygen --pq --out ./recipient.key --public-out ./recipient.pub
+./bin/bewaking token generate --owner-id 42 \
+  --recipient-public-key-file ./recipient.pub
+#+end_src
+
+Why it is built the way it is:
+
+- *Hybrid, not lattice-only.* The envelope needs both halves broken, so a new
+  classical attack on ML-KEM and a quantum attack on X25519 each leave the other
+  standing. The two secrets are mixed with HKDF-SHA256, never concatenated into
+  a key.
+- *The whole envelope is authenticated, header included.* The transcript covers
+  the version, the key id, both timestamps, the key fingerprint and both KEM
+  shares, so a body moved under another header, another recipient or another key
+  id derives different keys and fails.
+- *Committed to one key.* A 16-byte HMAC commitment is checked in constant time
+  before the cipher runs, because AES-GCM alone is not key-committing.
+- *One refusal, and no plaintext early.* A wrong key, a mismatched key pair, a
+  bad commitment and altered data all give the same message; nothing is
+  decrypted before the outer tag verifies, and expiry is the only answer that
+  differs, because it is only reachable by someone who could already open the
+  envelope.
+- *Two implementations agree.* A Python reader written from the specification,
+  sharing no code with this one, opens the published vectors and checks the
+  fingerprint, the commitment and the associated data:
+  [[file:resources/interop/README.org][resources/interop]].
+- *Pinned and measured.* Published vectors, round-trips from an empty payload to
+  1 MiB, a flipped bit refused in every region of the body and every header
+  field, and a reproducible benchmark with its environment recorded:
+  [[file:benchmark/results.org][benchmark/results.org]].
+
+#+begin_src text
+shared secret = ML-KEM-768 shared secret || X25519 shared secret   (64 bytes)
+#+end_src
+
+Version 2.0.0 makes =BWK5= the default format. =BWK5-SYM= is the default for
+tokens and objects; =BWK5-HYB= is opt-in per call and uses the recipient key
+files and the CLI round-trip: =keygen --pq=, =key inspect=,
+=--recipient-public-key-file= and =--recipient-key-file=. The symmetric suite
+also has its own pinned vectors and an independent reader, and both suites are
+specified in [[file:docs/wire.org][the wire format specification]].
+
+A 1.x deployment reads its old data with =open-legacy-envelope= or
+=--format bwk3=, and rewrites it with =reseal-envelope= or =bewaking migrate=.
+The 1.x line keeps receiving BWK3 security fixes. The full design, the size
+budget, the measurements and the phased implementation plan are in
+[[file:docs/bwk5.org][BWK5: post-quantum envelopes]].
 
 * Documentation
 :PROPERTIES:
@@ -178,7 +228,7 @@ others where a topic continues:
 | [[file:docs/sealing.org][Sealed envelopes and key rotation]] | The BWK5 format, the on-disk sealed file, authenticated metadata, reproducible sealing, rotation and the legacy path. |
 | [[file:docs/wire.org][Wire format specification]] | The normative bytes of both suites, the legacy path, and the vectors that pin them. |
 | [[file:docs/bwk5.org][BWK5: post-quantum envelopes]] | The symmetric and hybrid envelopes: key schedule, wire layout, size budget, measurements and what they do and do not protect. |
-| [[file:docs/cli.org][Command-line interface]] | Key generation, token, object and password commands, key sources and exit codes. |
+| [[file:docs/cli.org][Command-line interface]] | Key generation, token, object and migration commands, key sources and exit codes. |
 | [[file:docs/primitives.org][Cryptographic primitives]] | Base16/Base64, HMAC, PBKDF2, Argon2id, AES-GCM, ML-KEM-768, X25519, HKDF-SHA256 and OpenSSL interoperability. |
 | [[file:docs/passwords.org][Passwords]] | Strength scoring and generation, plus Argon2id PHC storage and verification. |
 | [[file:docs/web.org][Web applications]] | Stateless sessions, protected routes, sealed state and revocation. |
@@ -192,7 +242,7 @@ others where a topic continues:
 
 An envelope is sealed twice: the plaintext is encrypted under the caller's
 encryption key, the payload that comes out is garbled, and the garbled text is
-sealed again under a key derived from the signing key.  The outer layer's cipher
+sealed again under a key derived from the signing key. The outer layer's cipher
 tag authenticates the header -- version, key id and the two timestamps -- as
 associated data, so a header that was altered is a body that does not open.
 
@@ -207,21 +257,20 @@ The suite runs with ~maak test~; the full coverage list and the documentation
 build live in [[file:docs/development.org::#testing][Testing]] and
 [[file:docs/development.org::#documentation][Documentation]].
 
-
 * Licensing
 :PROPERTIES:
 :CUSTOM_ID: licensing
 :END:
 
-bewaking and all of its source code are free software, licensed under the [[https://opensource.org/license/mit][MIT License]].
+Bewaking and all of its source code are free software, licensed under the
+[[https://opensource.org/license/mit][MIT License]].
 
-The documentation and examples, including this document, which are provided with bewaking, are all licensed under the Creative Commons Attribution 4.0 International License.
+The documentation and examples, including this document, are licensed under the
+Creative Commons Attribution 4.0 International License.
 
 https://creativecommons.org/licenses/by/4.0/
 
-----------------------
-
-* AI Policy
+* AI policy
 :PROPERTIES:
 :CUSTOM_ID: ai-policy
 :END:
@@ -229,30 +278,34 @@ https://creativecommons.org/licenses/by/4.0/
 This project follows the [[https://jointhefreeworld.org/ai-policy/][jointhefreeworld AI policy]].
 [[file:AI_POLICY.md][AI_POLICY.md]] holds the short version; the full policy is the link above.
 
---------------
-
 * Code of conduct
 :PROPERTIES:
 :CUSTOM_ID: code-of-conduct
 :END:
 
-This project adheres to the jointhefreeworld code of conduct. Find it here:
+This project follows the jointhefreeworld code of conduct:
 
 https://jointhefreeworld.org/blog/articles/personal/jointhefreeworld-code-of-conduct/index.html
 
-In summary, we foster an inclusive, respectful, and cooperative environment for all contributors and users of this free software project. Inspired by the ideals of the GNU Project, we strive to uphold freedom, equality, and community as guiding principles. We believe that collaboration in a community of mutual respect is essential to creating excellent free software.
+In summary: an inclusive, respectful and cooperative environment for everyone
+who contributes to or uses the project, in the spirit of the GNU Project's
+freedom, equality and community.
 
--------
-
-* Bewaking Project
+* Contributing
 :PROPERTIES:
-:CUSTOM_ID: bewaking-project
+:CUSTOM_ID: contributing
 :END:
 
-Contributing to free software is a uniquely beautiful act because it embodies principles of generosity, collaboration, and empowerment.
+Bug reports, test vectors, independent implementations and documentation fixes
+are welcome. Open an issue on the repository or contact
+<mailto:jjbigorra@gmail.com>. The backlog and the board are at
+https://lucidplan.jointhefreeworld.org/tickets/bewaking.
 
-We welcome everyone to feel invited to the bewaking Project, and encourage active contribution in all forms, to improve it and/or suggest improvements, brainstorm with me, make it more modular/flexible, etc, feel free to contact me <jjbigorra@gmail.com> to chat, discuss or report feedback.
+* Support
+:PROPERTIES:
+:CUSTOM_ID: support
+:END:
 
-Find here the Backlog and Kanban boards for bewaking: https://lucidplan.jointhefreeworld.org/tickets/bewaking
-
--------
+If you want to support the project, a one-off
+[[https://bmc.link/jjbigorra][donation]] is welcome. It does not buy priority or
+influence over the security design.
