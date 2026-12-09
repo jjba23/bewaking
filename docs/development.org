@@ -46,6 +46,10 @@ Current coverage includes:
   the implementation itself: RFC 4231 HMAC-SHA256 test cases, PBKDF2-HMAC-SHA256
   password/salt vectors, and AES-256-CBC vectors produced by OpenSSL 3.5 and
   checked in both directions, plus malformed-input rejection for every format,
+- the BWK5 primitives, against published vectors rather than against the
+  implementation itself: NIST ACVP ML-KEM-768 key generation, encapsulation and
+  decapsulation, RFC 7748 X25519, RFC 5869 HKDF-SHA256 and an OpenSSL 3.5
+  component vector, plus malformed and low-order input rejection,
 - the CLI: dispatch and exit codes, token and object round-trips through the
   command line, key-id/keyring rotation, rotation-metadata enforcement and
   =token inspect= audit output, and password commands,
@@ -107,8 +111,9 @@ The generated API reference is separate from it and describes each exported
 binding.
 
 The BWK5 design and its phased test plan are in
-[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]]. They are not part of the
-current suite until the format ships.
+[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]]. The Phase 1 primitives
+are covered by the BWK5 suite in ~crypto-spec.scm~; the envelope's tests arrive
+with the format.
 
 Generate the technical API documentation (requires ~guile-dokgen~ and
 ~texinfo~; both come from the channels ~channels.scm~ pins, so ~maak docs~

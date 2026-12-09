@@ -19,6 +19,10 @@
             base64-encode
             base64-decode
             hmac-sha256-hex
+            hmac-sha256-bytes
+            hkdf-sha256
+            hkdf-sha256-extract
+            hkdf-sha256-expand
             pbkdf2-sha256
             argon2id-derive
             argon2id-available?
@@ -44,6 +48,31 @@
             default-open-max-memory-kib
             default-open-max-iterations
             constant-time-equal?
+            bwk5-available?
+            libgcrypt-version
+            ml-kem-768-keypair
+            ml-kem-768-keypair-from-seed
+            ml-kem-768-encapsulate
+            ml-kem-768-decapsulate
+            x25519-keypair
+            x25519-encapsulate
+            x25519-decapsulate
+            bwk5-hybrid-keypair
+            bwk5-hybrid-encapsulate
+            bwk5-hybrid-decapsulate
+            ml-kem-768-public-key-length
+            ml-kem-768-secret-key-length
+            ml-kem-768-ciphertext-length
+            ml-kem-768-shared-secret-length
+            ml-kem-768-seed-length
+            x25519-public-key-length
+            x25519-secret-key-length
+            x25519-ciphertext-length
+            x25519-shared-secret-length
+            bwk5-hybrid-public-key-length
+            bwk5-hybrid-secret-key-length
+            bwk5-hybrid-ciphertext-length
+            bwk5-hybrid-shared-secret-length
             call-with-error-handler
             condition-message))
 
@@ -573,17 +602,412 @@
                               (logxor (bytevector-u8-ref left-bytes index)
                                       (bytevector-u8-ref right-bytes index))))))))))
 
+(define (hmac-sha256-bytes key message)
+  "Return the HMAC-SHA256 of the bytevector @var{message} under the bytevector
+   @var{key}, as a 32-byte bytevector."
+  (unless (bytevector? key)
+    (error "bewaking: hmac-sha256-bytes expects a bytevector key."))
+  (unless (bytevector? message)
+    (error "bewaking: hmac-sha256-bytes expects a bytevector message."))
+  (sign-data key message #:algorithm (mac-algorithm hmac-sha256)))
+
 (define (hmac-sha256-digest key message)
   "Return the HMAC-SHA256 of the string @var{message} under the string
    @var{key}, as a bytevector. A #f key is treated as the empty key."
-  (sign-data (string->utf8 (or key ""))
-             (string->utf8 message)
-             #:algorithm (mac-algorithm hmac-sha256)))
+  (hmac-sha256-bytes (string->utf8 (or key ""))
+                     (string->utf8 message)))
 
 (define (hmac-sha256-hex key message)
   "Return the HMAC-SHA256 of the string @var{message} under the string
    @var{key}, as a lowercase hexadecimal string."
   (bytes->base16 (hmac-sha256-digest key message)))
+
+;; ====== BWK5 post-quantum primitives ======
+;;
+;; BWK5 needs ML-KEM-768, X25519 and HKDF-SHA256. libgcrypt 1.12.4 provides
+;; the KEM API; HKDF is built on the HMAC-SHA256 above, so it adds no
+;; dependency. The KEM entry points are resolved optionally because an older
+;; libgcrypt has no KEM symbols at all; `bwk5-available?' is the one question a
+;; caller asks, and it is false before 1.12.4.
+;;
+;; ML-KEM and X25519 use the FIPS 203 and RFC 7748 byte strings directly. The
+;; hybrid helpers concatenate ML-KEM first, as RFC 10024's X25519MLKEM768 does.
+
+;; KEM algorithm identifiers from <gcrypt.h>.
+(define gcry-kem-mlkem768 4)
+(define gcry-kem-raw-x25519 31)
+
+;; FIPS 203, ML-KEM-768.
+(define ml-kem-768-public-key-length 1184)
+(define ml-kem-768-secret-key-length 2400)
+(define ml-kem-768-ciphertext-length 1088)
+(define ml-kem-768-shared-secret-length 32)
+(define ml-kem-768-seed-length 64)
+;; FIPS 203's modulus q and the 1152-byte coefficient part of an
+;; encapsulation key (the last 32 bytes are rho).
+(define ml-kem-768-modulus 3329)
+(define ml-kem-768-encapsulation-key-coefficient-bytes
+  (- ml-kem-768-public-key-length ml-kem-768-shared-secret-length))
+
+;; RFC 7748, X25519. The KEM API calls the ephemeral public key the
+;; ciphertext, because that is what the recipient needs to derive the secret.
+(define x25519-public-key-length 32)
+(define x25519-secret-key-length 32)
+(define x25519-ciphertext-length 32)
+(define x25519-shared-secret-length 32)
+
+;; BWK5-HYB's recipient public key, secret key and ciphertext are the two
+;; component strings one after the other, ML-KEM first.
+(define bwk5-hybrid-public-key-length
+  (+ ml-kem-768-public-key-length x25519-public-key-length))
+(define bwk5-hybrid-secret-key-length
+  (+ ml-kem-768-secret-key-length x25519-secret-key-length))
+(define bwk5-hybrid-ciphertext-length
+  (+ ml-kem-768-ciphertext-length x25519-ciphertext-length))
+(define bwk5-hybrid-shared-secret-length
+  (+ ml-kem-768-shared-secret-length x25519-shared-secret-length))
+
+(define gcry-kem-keypair
+  (libgcrypt-procedure-or-#f int "gcry_kem_keypair"
+                             (list int '* size_t '* size_t)))
+
+(define gcry-kem-genkey
+  (libgcrypt-procedure-or-#f int "gcry_kem_genkey"
+                             (list int '* size_t '* size_t '* size_t)))
+
+(define gcry-kem-encap
+  (libgcrypt-procedure-or-#f int "gcry_kem_encap"
+                             (list int '* size_t '* size_t '* size_t '* size_t)))
+
+(define gcry-kem-decap
+  (libgcrypt-procedure-or-#f int "gcry_kem_decap"
+                             (list int '* size_t '* size_t '* size_t '* size_t)))
+
+(define gcry-check-version
+  (libgcrypt-procedure '* "gcry_check_version" (list '*)))
+
+(define libgcrypt-version-string
+  (pointer->string (gcry-check-version %null-pointer)))
+
+(define (libgcrypt-version)
+  "Return the version string of the loaded libgcrypt."
+  libgcrypt-version-string)
+
+(define (version-parts version)
+  "Return the numeric components of the release @var{version}, or #f when it
+   carries a pre-release suffix after a hyphen."
+  (let ((parts (string-split version #\-)))
+    (and (null? (cdr parts))
+         (map (lambda (part) (or (string->number part) 0))
+              (string-split (car parts) #\.)))))
+
+(define (version-at-least? version minimum)
+  "Return #t when @var{version} is a release at least @var{minimum}."
+  (let ((left (version-parts version))
+        (right (version-parts minimum)))
+    (and left right
+         (let loop ((left left) (right right))
+           (cond ((null? right) #t)
+                 ((null? left) #f)
+                 ((= (car left) (car right)) (loop (cdr left) (cdr right)))
+                 (else (> (car left) (car right))))))))
+
+(define (bwk5-available?)
+  "Return #t when the loaded libgcrypt provides the KEM API and is at least
+   version 1.12.4, the first version with the final ML-KEM-768."
+  (and gcry-kem-keypair gcry-kem-encap gcry-kem-decap
+       (version-at-least? libgcrypt-version-string "1.12.4")))
+
+(define (require-bwk5 what)
+  "Raise a clear error unless BWK5's libgcrypt requirements are met."
+  (unless (bwk5-available?)
+    (error
+     (format #f
+             "bewaking: ~a needs libgcrypt 1.12.4 or newer with ML-KEM-768 and X25519 KEM support (this is ~a)."
+             what libgcrypt-version-string))))
+
+(define (check-kem-length what bytes expected)
+  "Raise an error unless @var{bytes} is a bytevector of @var{expected} bytes."
+  (unless (bytevector? bytes)
+    (error (format #f "bewaking: ~a must be a bytevector." what)))
+  (unless (= (bytevector-length bytes) expected)
+    (error (format #f "bewaking: ~a must be ~a bytes, not ~a."
+                   what expected (bytevector-length bytes)))))
+
+(define (ml-kem-768-encapsulation-key-canonical? public-key)
+  "Return #t when the coefficient bytes of @var{public-key} decode to 12-bit
+   values below the ML-KEM modulus. FIPS 203, Section 7.2 requires this check
+   before encapsulation; libgcrypt's KEM entry point does not reject a
+   non-canonical key by itself."
+  (let loop ((index 0))
+    (if (= index ml-kem-768-encapsulation-key-coefficient-bytes)
+        #t
+        (let* ((b0 (bytevector-u8-ref public-key index))
+               (b1 (bytevector-u8-ref public-key (+ index 1)))
+               (b2 (bytevector-u8-ref public-key (+ index 2)))
+               (c0 (+ b0 (* 256 (modulo b1 16))))
+               (c1 (+ (quotient b1 16) (* 16 b2))))
+          (and (< c0 ml-kem-768-modulus)
+               (< c1 ml-kem-768-modulus)
+               (loop (+ index 3)))))))
+
+(define (all-zero-bytes? bytes)
+  "Return #t when every byte of @var{bytes} is zero, without an early exit."
+  (constant-time-equal? bytes
+                        (make-bytevector (bytevector-length bytes) 0)))
+
+(define (check-x25519-shared-secret shared-secret)
+  "Raise an error when @var{shared-secret} is all zero."
+  (when (all-zero-bytes? shared-secret)
+    (error "bewaking: X25519 produced an all-zero shared secret; the public key is low order.")))
+
+(define (ml-kem-768-keypair)
+  "Return two values: a fresh ML-KEM-768 encapsulation key (1184 bytes) and
+   decapsulation key (2400 bytes)."
+  (require-bwk5 "ML-KEM-768 key generation")
+  (let ((public-key (make-bytevector ml-kem-768-public-key-length 0))
+        (secret-key (make-bytevector ml-kem-768-secret-key-length 0)))
+    (check-libgcrypt
+     (gcry-kem-keypair gcry-kem-mlkem768
+                       (bytevector->pointer public-key)
+                       ml-kem-768-public-key-length
+                       (bytevector->pointer secret-key)
+                       ml-kem-768-secret-key-length)
+     "gcry_kem_keypair (ML-KEM-768)")
+    (values public-key secret-key)))
+
+(define (ml-kem-768-keypair-from-seed seed)
+  "Return two values: the ML-KEM-768 key pair derived from the 64-byte
+   @var{seed}, which is FIPS 203's @code{d || z}. This is the deterministic
+   form the ACVP vectors use."
+  (require-bwk5 "ML-KEM-768 key generation from a seed")
+  (unless gcry-kem-genkey
+    (error "bewaking: this libgcrypt has no gcry_kem_genkey; use libgcrypt 1.12.4 or newer."))
+  (check-kem-length "the ML-KEM-768 seed" seed ml-kem-768-seed-length)
+  (let ((public-key (make-bytevector ml-kem-768-public-key-length 0))
+        (secret-key (make-bytevector ml-kem-768-secret-key-length 0)))
+    (check-libgcrypt
+     (gcry-kem-genkey gcry-kem-mlkem768
+                      (bytevector->pointer public-key)
+                      ml-kem-768-public-key-length
+                      (bytevector->pointer secret-key)
+                      ml-kem-768-secret-key-length
+                      (bytevector->pointer seed)
+                      ml-kem-768-seed-length)
+     "gcry_kem_genkey (ML-KEM-768)")
+    (values public-key secret-key)))
+
+(define* (ml-kem-768-encapsulate public-key #:key random)
+  "Return two values: an ML-KEM-768 ciphertext (1088 bytes) and the 32-byte
+   shared secret. @var{public-key} is 1184 bytes. When @var{random} is given,
+   it must be the 32-byte FIPS 203 encapsulation randomness @code{m}; this is
+   what the ACVP vectors pin. Without it, libgcrypt draws fresh randomness."
+  (require-bwk5 "ML-KEM-768 encapsulation")
+  (check-kem-length "an ML-KEM-768 public key" public-key
+                    ml-kem-768-public-key-length)
+  (unless (ml-kem-768-encapsulation-key-canonical? public-key)
+    (error (format #f "bewaking: the ML-KEM-768 public key is not canonical; a coefficient is not below ~a."
+                   ml-kem-768-modulus)))
+  (when random
+    (check-kem-length "the ML-KEM-768 encapsulation randomness" random
+                      ml-kem-768-shared-secret-length))
+  (let ((ciphertext (make-bytevector ml-kem-768-ciphertext-length 0))
+        (shared-secret (make-bytevector ml-kem-768-shared-secret-length 0)))
+    (check-libgcrypt
+     (gcry-kem-encap gcry-kem-mlkem768
+                     (bytevector->pointer public-key)
+                     ml-kem-768-public-key-length
+                     (bytevector->pointer ciphertext)
+                     ml-kem-768-ciphertext-length
+                     (bytevector->pointer shared-secret)
+                     ml-kem-768-shared-secret-length
+                     (if random (bytevector->pointer random) %null-pointer)
+                     (if random (bytevector-length random) 0))
+     "gcry_kem_encap (ML-KEM-768)")
+    (values ciphertext shared-secret)))
+
+(define (ml-kem-768-decapsulate secret-key ciphertext)
+  "Return the 32-byte ML-KEM-768 shared secret for @var{ciphertext} under
+   @var{secret-key}. Both are the FIPS 203 byte strings: 2400 and 1088 bytes."
+  (require-bwk5 "ML-KEM-768 decapsulation")
+  (check-kem-length "an ML-KEM-768 secret key" secret-key
+                    ml-kem-768-secret-key-length)
+  (check-kem-length "an ML-KEM-768 ciphertext" ciphertext
+                    ml-kem-768-ciphertext-length)
+  (let ((shared-secret (make-bytevector ml-kem-768-shared-secret-length 0)))
+    (check-libgcrypt
+     (gcry-kem-decap gcry-kem-mlkem768
+                     (bytevector->pointer secret-key)
+                     ml-kem-768-secret-key-length
+                     (bytevector->pointer ciphertext)
+                     ml-kem-768-ciphertext-length
+                     (bytevector->pointer shared-secret)
+                     ml-kem-768-shared-secret-length
+                     %null-pointer 0)
+     "gcry_kem_decap (ML-KEM-768)")
+    shared-secret))
+
+(define (x25519-keypair)
+  "Return two values: a fresh X25519 public key and secret key, 32 bytes each."
+  (require-bwk5 "X25519 key generation")
+  (let ((public-key (make-bytevector x25519-public-key-length 0))
+        (secret-key (make-bytevector x25519-secret-key-length 0)))
+    (check-libgcrypt
+     (gcry-kem-keypair gcry-kem-raw-x25519
+                       (bytevector->pointer public-key)
+                       x25519-public-key-length
+                       (bytevector->pointer secret-key)
+                       x25519-secret-key-length)
+     "gcry_kem_keypair (X25519)")
+    (values public-key secret-key)))
+
+(define (x25519-encapsulate public-key)
+  "Return two values: a fresh X25519 ephemeral public key (32 bytes) and the
+   32-byte shared secret. libgcrypt draws the ephemeral secret itself; its KEM
+   API does not accept a caller-supplied X25519 scalar, so the RFC 7748 vector
+   is checked through `x25519-decapsulate' instead."
+  (require-bwk5 "X25519 encapsulation")
+  (check-kem-length "an X25519 public key" public-key x25519-public-key-length)
+  (let ((ciphertext (make-bytevector x25519-ciphertext-length 0))
+        (shared-secret (make-bytevector x25519-shared-secret-length 0)))
+    (check-libgcrypt
+     (gcry-kem-encap gcry-kem-raw-x25519
+                     (bytevector->pointer public-key)
+                     x25519-public-key-length
+                     (bytevector->pointer ciphertext)
+                     x25519-ciphertext-length
+                     (bytevector->pointer shared-secret)
+                     x25519-shared-secret-length
+                     %null-pointer 0)
+     "gcry_kem_encap (X25519)")
+    (check-x25519-shared-secret shared-secret)
+    (values ciphertext shared-secret)))
+
+(define (x25519-decapsulate secret-key ciphertext)
+  "Return the 32-byte X25519 shared secret for the ephemeral public key
+   @var{ciphertext} under @var{secret-key}."
+  (require-bwk5 "X25519 decapsulation")
+  (check-kem-length "an X25519 secret key" secret-key x25519-secret-key-length)
+  (check-kem-length "an X25519 ephemeral public key" ciphertext
+                    x25519-ciphertext-length)
+  (let ((shared-secret (make-bytevector x25519-shared-secret-length 0)))
+    (check-libgcrypt
+     (gcry-kem-decap gcry-kem-raw-x25519
+                     (bytevector->pointer secret-key)
+                     x25519-secret-key-length
+                     (bytevector->pointer ciphertext)
+                     x25519-ciphertext-length
+                     (bytevector->pointer shared-secret)
+                     x25519-shared-secret-length
+                     %null-pointer 0)
+     "gcry_kem_decap (X25519)")
+    (check-x25519-shared-secret shared-secret)
+    shared-secret))
+
+(define (bwk5-hybrid-keypair)
+  "Return two values: the BWK5-HYB recipient public key (ML-KEM-768 public key
+   followed by the X25519 public key) and the matching secret key."
+  (let-values (((mlkem-public mlkem-secret) (ml-kem-768-keypair))
+               ((x-public x-secret) (x25519-keypair)))
+    (values (bytes-concatenate mlkem-public x-public)
+            (bytes-concatenate mlkem-secret x-secret))))
+
+(define* (bwk5-hybrid-encapsulate recipient-public-key #:key ml-kem-random)
+  "Return two values: the BWK5-HYB ciphertext (ML-KEM-768 ciphertext followed
+   by the X25519 ephemeral public key) and the 64-byte shared secret
+   @code{ML-KEM || X25519}. @var{recipient-public-key} is 1216 bytes."
+  (check-kem-length "a BWK5-HYB public key" recipient-public-key
+                    bwk5-hybrid-public-key-length)
+  (let ((mlkem-public (bytevector-slice recipient-public-key 0
+                                        ml-kem-768-public-key-length))
+        (x-public (bytevector-slice recipient-public-key
+                                    ml-kem-768-public-key-length
+                                    bwk5-hybrid-public-key-length)))
+    (let-values (((mlkem-ciphertext mlkem-secret)
+                  (ml-kem-768-encapsulate mlkem-public #:random ml-kem-random))
+                 ((x-ciphertext x-secret) (x25519-encapsulate x-public)))
+      (values (bytes-concatenate mlkem-ciphertext x-ciphertext)
+              (bytes-concatenate mlkem-secret x-secret)))))
+
+(define (bwk5-hybrid-decapsulate recipient-secret-key ciphertext)
+  "Return the 64-byte BWK5-HYB shared secret @code{ML-KEM || X25519} for
+   @var{ciphertext} under @var{recipient-secret-key}. The keys are 2432 and
+   1120 bytes."
+  (check-kem-length "a BWK5-HYB secret key" recipient-secret-key
+                    bwk5-hybrid-secret-key-length)
+  (check-kem-length "a BWK5-HYB ciphertext" ciphertext
+                    bwk5-hybrid-ciphertext-length)
+  (let* ((mlkem-secret (bytevector-slice recipient-secret-key 0
+                                         ml-kem-768-secret-key-length))
+         (x-secret (bytevector-slice recipient-secret-key
+                                     ml-kem-768-secret-key-length
+                                     bwk5-hybrid-secret-key-length))
+         (mlkem-ciphertext (bytevector-slice ciphertext 0
+                                             ml-kem-768-ciphertext-length))
+         (x-ciphertext (bytevector-slice ciphertext
+                                         ml-kem-768-ciphertext-length
+                                         bwk5-hybrid-ciphertext-length)))
+    (bytes-concatenate (ml-kem-768-decapsulate mlkem-secret mlkem-ciphertext)
+                       (x25519-decapsulate x-secret x-ciphertext))))
+
+;; ====== HKDF-SHA256 ======
+
+(define sha256-length 32)
+(define hkdf-max-length (* 255 sha256-length))
+
+(define (hkdf-sha256-extract salt ikm)
+  "Return the 32-byte pseudorandom key from HKDF-Extract with SHA-256.
+   @var{salt} and @var{ikm} are bytevectors; an empty salt becomes 32 zero
+   bytes, as RFC 5869 specifies."
+  (unless (bytevector? salt)
+    (error "bewaking: hkdf-sha256-extract expects a bytevector salt."))
+  (unless (bytevector? ikm)
+    (error "bewaking: hkdf-sha256-extract expects a bytevector input key."))
+  (hmac-sha256-bytes (if (zero? (bytevector-length salt))
+                         (make-bytevector sha256-length 0)
+                         salt)
+                     ikm))
+
+(define (hkdf-sha256-expand prk info length)
+  "Return @var{length} bytes from HKDF-Expand with SHA-256. @var{prk} is the
+   32-byte key from `hkdf-sha256-extract'; @var{info} is a bytevector or #f;
+   @var{length} is at most 255 * 32 bytes."
+  (check-kem-length "an HKDF-SHA256 pseudorandom key" prk sha256-length)
+  (when info
+    (unless (bytevector? info)
+      (error "bewaking: hkdf-sha256-expand expects a bytevector info or #f.")))
+  (unless (and (integer? length) (>= length 0) (<= length hkdf-max-length))
+    (error
+     (format #f
+             "bewaking: HKDF-SHA256 can produce between 0 and ~a bytes, not ~a."
+             hkdf-max-length length)))
+  (let ((info (or info (make-bytevector 0 0))))
+    (let loop ((previous (make-bytevector 0 0))
+               (counter 1)
+               (remaining length)
+               (parts '()))
+      (if (zero? remaining)
+          (apply bytes-concatenate (reverse parts))
+          (let* ((counter-byte (make-bytevector 1 0))
+                 (block (begin
+                          (bytevector-u8-set! counter-byte 0 counter)
+                          (hmac-sha256-bytes
+                           prk
+                           (bytes-concatenate previous info counter-byte))))
+                 (take (min sha256-length remaining)))
+            (loop block
+                  (+ counter 1)
+                  (- remaining take)
+                  (cons (bytevector-slice block 0 take) parts)))))))
+
+(define (hkdf-sha256 ikm salt info length)
+  "Derive @var{length} bytes from @var{ikm} with HKDF-SHA256 (RFC 5869).
+   @var{salt} is a bytevector; @var{info} is a bytevector or #f."
+  (unless (bytevector? ikm)
+    (error "bewaking: hkdf-sha256 expects a bytevector input key."))
+  (unless (bytevector? salt)
+    (error "bewaking: hkdf-sha256 expects a bytevector salt."))
+  (hkdf-sha256-expand (hkdf-sha256-extract salt ikm) info length))
 
 ;; ====== AES-256-CBC ======
 

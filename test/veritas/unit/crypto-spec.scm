@@ -6,7 +6,9 @@
 (define-module (veritas unit crypto-spec)
   #:use-module (veritas veritas)
   #:use-module (ice-9 format)
+  #:use-module (json)
   #:use-module (rnrs bytevectors)
+  #:use-module (srfi srfi-11)
   #:use-module (bewaking crypto))
 
 ;; The cryptographic primitives are checked against published reference values,
@@ -921,6 +923,231 @@
                                      (lambda (key value) 'rethrown))
                              #:name "a quit is rethrown, so exit codes survive the helper"))))
 
+(define bwk5-vector-data
+  (delay
+   (call-with-input-file "resources/vectors/bwk5-primitives.json" json->scm)))
+
+(define (bwk5-vectors)
+  (force bwk5-vector-data))
+
+(define (bwk5-field entry name)
+  (let ((pair (assoc name entry)))
+    (unless pair
+      (error "the BWK5 vector file has no field named" name))
+    (cdr pair)))
+
+(define (bwk5-bytes entry name)
+  (base16->bytes (bwk5-field entry name)))
+
+(define (join-bytes left right)
+  (let* ((left-length (bytevector-length left))
+         (right-length (bytevector-length right))
+         (out (make-bytevector (+ left-length right-length) 0)))
+    (bytevector-copy! left 0 out 0 left-length)
+    (bytevector-copy! right 0 out left-length right-length)
+    out))
+
+(define bwk5-primitives-suite
+  (suite "BWK5 primitives (ML-KEM-768, X25519, HKDF-SHA256)"
+    (test "the loaded libgcrypt supports BWK5"
+      (assert-true (bwk5-available?)
+                   #:name "bwk5-available? is true")
+      (assert-true (string? (libgcrypt-version))
+                   #:name "the version string is readable"))
+
+    (test "ML-KEM-768 key generation matches NIST ACVP"
+      (let* ((v (bwk5-field (bwk5-vectors) "mlKem"))
+             (kg (bwk5-field v "keyGen"))
+             (seed (base16->bytes
+                    (string-append (bwk5-field kg "d")
+                                   (bwk5-field kg "z")))))
+        (let-values (((public-key secret-key)
+                      (ml-kem-768-keypair-from-seed seed)))
+          (assert-true (equal? (bwk5-bytes kg "ek") public-key)
+                       #:name "the encapsulation key matches tcId 26")
+          (assert-true (equal? (bwk5-bytes kg "dk") secret-key)
+                       #:name "the decapsulation key matches tcId 26"))))
+
+    (test "ML-KEM-768 encapsulation matches NIST ACVP"
+      (let* ((v (bwk5-field (bwk5-vectors) "mlKem"))
+             (e (bwk5-field v "encapsulation")))
+        (let-values (((ciphertext shared-secret)
+                      (ml-kem-768-encapsulate
+                       (bwk5-bytes e "ek")
+                       #:random (bwk5-bytes e "m"))))
+          (assert-true (equal? (bwk5-bytes e "c") ciphertext)
+                       #:name "the ciphertext matches the ACVP vector")
+          (assert-true (equal? (bwk5-bytes e "k") shared-secret)
+                       #:name "the shared secret matches the ACVP vector"))))
+
+    (test "ML-KEM-768 decapsulation matches NIST ACVP"
+      (let* ((v (bwk5-field (bwk5-vectors) "mlKem"))
+             (d (bwk5-field v "decapsulation")))
+        (assert-true
+         (equal? (bwk5-bytes d "k")
+                 (ml-kem-768-decapsulate (bwk5-bytes d "dk")
+                                         (bwk5-bytes d "c")))
+         #:name "the decapsulated secret matches the ACVP vector")))
+
+    (test "a tampered ML-KEM ciphertext does not decapsulate to the same secret"
+      (let* ((v (bwk5-field (bwk5-vectors) "mlKem"))
+             (d (bwk5-field v "decapsulation"))
+             (ciphertext (bwk5-bytes d "c"))
+             (tampered (bytevector-copy ciphertext)))
+        (bytevector-u8-set! tampered 0
+                            (logxor 1 (bytevector-u8-ref tampered 0)))
+        (assert-true
+         (not (equal? (bwk5-bytes d "k")
+                      (ml-kem-768-decapsulate (bwk5-bytes d "dk") tampered)))
+         #:name "implicit rejection gives a different secret")))
+
+    (test "ML-KEM-768 key generation and encapsulation round-trip"
+      (let-values (((public-key secret-key) (ml-kem-768-keypair)))
+        (assert-equal #:expect ml-kem-768-public-key-length
+                      #:got (bytevector-length public-key))
+        (assert-equal #:expect ml-kem-768-secret-key-length
+                      #:got (bytevector-length secret-key))
+        (let-values (((ciphertext shared-secret)
+                      (ml-kem-768-encapsulate public-key)))
+          (assert-equal #:expect ml-kem-768-ciphertext-length
+                        #:got (bytevector-length ciphertext))
+          (assert-equal #:expect ml-kem-768-shared-secret-length
+                        #:got (bytevector-length shared-secret))
+          (assert-true (equal? shared-secret
+                               (ml-kem-768-decapsulate secret-key ciphertext))
+                       #:name "the shared secret comes back"))))
+
+    (test "X25519 matches RFC 7748"
+      (let* ((v (bwk5-field (bwk5-vectors) "x25519")))
+        (assert-true
+         (equal? (bwk5-bytes v "shared")
+                 (x25519-decapsulate (bwk5-bytes v "aliceSecret")
+                                     (bwk5-bytes v "bobPublic")))
+         #:name "Alice's secret and Bob's public key give the RFC secret")
+        (assert-true
+         (equal? (bwk5-bytes v "shared")
+                 (x25519-decapsulate (bwk5-bytes v "bobSecret")
+                                     (bwk5-bytes v "alicePublic")))
+         #:name "the other direction agrees")))
+
+    (test "X25519 encapsulation round-trips"
+      (let-values (((public-key secret-key) (x25519-keypair)))
+        (assert-equal #:expect x25519-public-key-length
+                      #:got (bytevector-length public-key))
+        (assert-equal #:expect x25519-secret-key-length
+                      #:got (bytevector-length secret-key))
+        (let-values (((ciphertext shared-secret)
+                      (x25519-encapsulate public-key)))
+          (assert-equal #:expect x25519-ciphertext-length
+                        #:got (bytevector-length ciphertext))
+          (assert-equal #:expect x25519-shared-secret-length
+                        #:got (bytevector-length shared-secret))
+          (assert-true (equal? shared-secret
+                               (x25519-decapsulate secret-key ciphertext))
+                       #:name "the shared secret comes back"))))
+
+    (test "HKDF-SHA256 matches RFC 5869"
+      (let* ((v (bwk5-field (bwk5-vectors) "hkdf"))
+             (c1 (bwk5-field v "case1"))
+             (c3 (bwk5-field v "case3")))
+        (assert-true (equal? (bwk5-bytes c1 "prk")
+                             (hkdf-sha256-extract (bwk5-bytes c1 "salt")
+                                                  (bwk5-bytes c1 "ikm")))
+                     #:name "test case 1 extract")
+        (assert-true (equal? (bwk5-bytes c1 "okm")
+                             (hkdf-sha256 (bwk5-bytes c1 "ikm")
+                                          (bwk5-bytes c1 "salt")
+                                          (bwk5-bytes c1 "info")
+                                          (bwk5-field c1 "length")))
+                     #:name "test case 1 expand")
+        (assert-true (equal? (bwk5-bytes c3 "prk")
+                             (hkdf-sha256-extract (bwk5-bytes c3 "salt")
+                                                  (bwk5-bytes c3 "ikm")))
+                     #:name "test case 3 uses the zero salt")
+        (assert-true (equal? (bwk5-bytes c3 "okm")
+                             (hkdf-sha256 (bwk5-bytes c3 "ikm")
+                                          (bwk5-bytes c3 "salt")
+                                          (bwk5-bytes c3 "info")
+                                          (bwk5-field c3 "length")))
+                     #:name "test case 3 with empty salt and info")))
+
+    (test "the OpenSSL 3.5 component vector matches"
+      (let* ((v (bwk5-field (bwk5-vectors) "openssl"))
+             (mlkem-secret
+              (ml-kem-768-decapsulate (bwk5-bytes v "mlKemSecretKey")
+                                      (bwk5-bytes v "mlKemCiphertext")))
+             (x-secret
+              (x25519-decapsulate (bwk5-bytes v "x25519SecretKey")
+                                  (bwk5-bytes v "x25519EphemeralPublic")))
+             (expected (bwk5-bytes v "sharedSecret"))
+             (hybrid
+              (bwk5-hybrid-decapsulate
+               (join-bytes (bwk5-bytes v "mlKemSecretKey")
+                           (bwk5-bytes v "x25519SecretKey"))
+               (join-bytes (bwk5-bytes v "mlKemCiphertext")
+                           (bwk5-bytes v "x25519EphemeralPublic")))))
+        (assert-true (equal? expected (join-bytes mlkem-secret x-secret))
+                     #:name "ML-KEM first, then X25519, is the shared secret")
+        (assert-true (equal? expected hybrid)
+                     #:name "the hybrid helper agrees with the components")
+        (assert-true (not (equal? expected (join-bytes x-secret mlkem-secret)))
+                     #:name "the other concatenation order is refused")))
+
+    (test "the BWK5 hybrid helpers round-trip"
+      (let-values (((public-key secret-key) (bwk5-hybrid-keypair)))
+        (assert-equal #:expect bwk5-hybrid-public-key-length
+                      #:got (bytevector-length public-key))
+        (assert-equal #:expect bwk5-hybrid-secret-key-length
+                      #:got (bytevector-length secret-key))
+        (let-values (((ciphertext shared-secret)
+                      (bwk5-hybrid-encapsulate public-key)))
+          (assert-equal #:expect bwk5-hybrid-ciphertext-length
+                        #:got (bytevector-length ciphertext))
+          (assert-equal #:expect bwk5-hybrid-shared-secret-length
+                        #:got (bytevector-length shared-secret))
+          (assert-true
+           (equal? shared-secret
+                   (bwk5-hybrid-decapsulate secret-key ciphertext))
+           #:name "the 64-byte shared secret comes back"))))
+
+    (test "bad lengths and HKDF overflow are refused"
+      (assert-true
+       (raises? (lambda () (ml-kem-768-encapsulate (make-bytevector 1183 0))))
+       #:name "a short ML-KEM public key is refused")
+      (assert-true
+       (raises? (lambda () (ml-kem-768-encapsulate (make-bytevector 1184 255))))
+       #:name "a non-canonical ML-KEM public key is refused")
+      (assert-true
+       (raises? (lambda () (ml-kem-768-decapsulate (make-bytevector 2399 0)
+                                                    (make-bytevector 1088 0))))
+       #:name "a short ML-KEM secret key is refused")
+      (assert-true
+       (raises? (lambda () (x25519-decapsulate (make-bytevector 31 0)
+                                                (make-bytevector 32 0))))
+       #:name "a short X25519 secret key is refused")
+      (assert-true
+       (raises? (lambda () (x25519-decapsulate (make-bytevector 32 1)
+                                                (make-bytevector 32 0))))
+       #:name "an all-zero X25519 shared secret is refused")
+      (assert-true
+       (raises? (lambda () (x25519-encapsulate (make-bytevector 32 0))))
+       #:name "a low-order X25519 public key is refused")
+      (assert-true
+       (raises? (lambda () (bwk5-hybrid-encapsulate (make-bytevector 1215 0))))
+       #:name "a short hybrid public key is refused")
+      (assert-true
+       (raises? (lambda () (ml-kem-768-keypair-from-seed (make-bytevector 63 0))))
+       #:name "a short ML-KEM seed is refused")
+      (assert-true
+       (raises? (lambda () (hkdf-sha256 (make-bytevector 0 0)
+                                        (make-bytevector 0 0) #f 8161)))
+       #:name "HKDF-SHA256 refuses more than 255 blocks")
+      (assert-equal #:expect 0
+                    #:got (bytevector-length
+                           (hkdf-sha256 (make-bytevector 0 0)
+                                        (make-bytevector 0 0) #f 0))
+                    #:name "HKDF-SHA256 can produce zero bytes"))))
+
 (define (spec)
   (veritas-run base16-suite base64-suite hmac-suite pbkdf2-suite
                argon2id-suite kdf-spec-suite sealed-payload-suite
@@ -929,4 +1156,4 @@
                kdf-material-suite randomness-suite byte-encoding-suite
                gcm-hygiene-suite constant-time-suite salt-length-suite
                condition-message-suite format-constants-suite
-               error-handler-suite))
+               error-handler-suite bwk5-primitives-suite))

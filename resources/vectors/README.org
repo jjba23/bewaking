@@ -1,0 +1,32 @@
+#+title: Test vectors
+#+author: Josep Bigorra
+#+email: jjbigorra@gmail.com
+#+options: toc:nil
+#+language: en
+
+[[file:../../docs/index.org][Documentation index]]
+
+* BWK5 primitive vectors
+:PROPERTIES:
+:CUSTOM_ID: bwk5-primitive-vectors
+:END:
+
+=bwk5-primitives.json= holds the Phase 1 known-answer vectors.  Each entry
+names its source; this page records the exact test cases.
+
+| Vector                  | Source                                                       |
+|-------------------------+--------------------------------------------------------------|
+| ML-KEM-768 key generation | NIST ACVP =ML-KEM-keyGen-FIPS203=, tcId 26                   |
+| ML-KEM-768 encapsulation | NIST ACVP =ML-KEM-encapDecap-FIPS203=, tcId 152              |
+| ML-KEM-768 decapsulation | NIST ACVP =ML-KEM-encapDecap-FIPS203=, tcId 59               |
+| X25519                  | RFC 7748, section 6.1                                        |
+| HKDF-SHA256             | RFC 5869, test cases 1 and 3                                 |
+| Hybrid OpenSSL          | OpenSSL 3.5.10 ML-KEM-768 and X25519 components              |
+
+The OpenSSL vector was made with the ML-KEM-768 and X25519 component
+operations, because OpenSSL 3.5 does not expose a standalone
+=X25519MLKEM768= key format in =pkeyutl=.  The component secrets are
+concatenated ML-KEM first, as RFC 10024 specifies.  OpenSSL is a test oracle,
+not a runtime dependency.
+
+The file is MIT licensed.  The values are test data, not secrets.

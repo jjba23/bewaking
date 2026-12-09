@@ -13,8 +13,9 @@
 
 This is a *design draft* for
 [[https://github.com/jjba23/bewaking/issues/1][issue #1]], not a description
-of released behaviour. No code in this repository implements BWK5 yet. =BWK3=
-is still the only envelope format bewaking writes and reads, and
+of released behaviour. The Phase 1 primitives are implemented and covered by
+the suite; no BWK5 envelope is implemented yet. =BWK3= is still the only
+envelope format bewaking writes and reads, and
 [[file:wire.org][the wire format specification]] is still normative for it.
 
 The document has two jobs:
@@ -189,9 +190,10 @@ files.
 
 - The X25519 shared secret MUST NOT be all zero. A low-order public key can
   produce that value, and using it would erase the classical half.
-- The ML-KEM encapsulation key MUST pass the FIPS 203, Section 7.2 input check
-  before encapsulation. libgcrypt performs this check; the test suite will
-  verify it with a malformed key.
+- The ML-KEM encapsulation key MUST pass the FIPS 203, Section 7.2 modulus
+  check before encapsulation. libgcrypt's KEM entry point does not reject a
+  non-canonical key by itself, so =ml-kem-768-encapsulate= decodes the 12-bit
+  coefficients and rejects any value of 3329 or more.
 - A decapsulation failure MUST NOT produce a distinguishable error. FIPS 203
   decapsulation returns a pseudorandom secret on failure, and the AEAD tag then
   fails like any other wrong key. Do not branch on the reason.
@@ -857,31 +859,29 @@ been written yet.
 
 ** Phase 1: primitives and backend (issue #2)
 
-- [ ] Raise the libgcrypt requirement to a version with final ML-KEM and the
-  KEM API. The current Guix pin is 1.11.0; plan for 1.12.4 or newer. Add a
-  =bwk5-available?= probe so an older library reports "not available" instead
-  of misbehaving.
-- [ ] Bind =gcry_kem_keypair=, =gcry_kem_encap= and =gcry_kem_decap= with
+- [X] Raise the libgcrypt requirement to a version with final ML-KEM and the
+  KEM API. The Guix manifest pins 1.12.4; =bwk5-available?= reports false on
+  1.11.0 instead of misbehaving.
+- [X] Bind =gcry_kem_keypair=, =gcry_kem_encap= and =gcry_kem_decap= with
   =(system foreign)=, in the same style as the existing cipher and KDF
   bindings. Use =GCRY_KEM_MLKEM768= (4) and =GCRY_KEM_RAW_X25519= (31).
-- [ ] Assert at load that the backend's ML-KEM-768 key, ciphertext and shared
-  secret lengths equal the FIPS 203 values (1184, 2400, 1088, 32), and that
-  =GCRY_KEM_RAW_X25519='s encapsulation output is the ephemeral public key the
-  decapsulation side expects. A mismatch is a hard error, not a silent
-  reinterpretation.
-- [ ] Implement HKDF-SHA256 (RFC 5869) on top of the existing HMAC-SHA256.
-- [ ] Add the size constants and the FIPS 203 input check to the encapsulation
-  path.
-- [ ] Known-answer tests: NIST ACVP ML-KEM-768 key generation, encapsulation
+- [X] The size constants and the length checks pin the ML-KEM-768 key,
+  ciphertext and shared-secret lengths (1184, 2400, 1088, 32) and the X25519
+  ephemeral public key. The ACVP and round-trip tests verify the backend agrees.
+- [X] Implement HKDF-SHA256 (RFC 5869) on top of the existing HMAC-SHA256.
+- [X] Add the size constants and the FIPS 203 modulus check to the
+  encapsulation path; a non-canonical key is refused.
+- [X] Known-answer tests: NIST ACVP ML-KEM-768 key generation, encapsulation
   and decapsulation; RFC 7748 X25519; RFC 5869 HKDF.
-- [ ] Negative tests: tampered ML-KEM ciphertext, invalid encapsulation key,
-  all-zero X25519 secret, wrong shared-secret order.
-- [ ] Interop check: compare the hybrid secret with OpenSSL 3.5's
-  =X25519MLKEM768= for a fixed key pair and ciphertext. OpenSSL is a test
-  oracle, not a runtime dependency.
+- [X] Negative tests: tampered ML-KEM ciphertext, non-canonical encapsulation
+  key, all-zero X25519 secret, wrong shared-secret order.
+- [X] Interop check: the OpenSSL 3.5 ML-KEM-768 and X25519 component vector,
+  concatenated in RFC 10024 order, matches the hybrid secret. OpenSSL is a
+  test oracle, not a runtime dependency.
 
 Acceptance: the KATs pass on x86_64 and aarch64; the hybrid secret matches
-OpenSSL; no new runtime dependency beyond libgcrypt.
+OpenSSL; no new runtime dependency beyond libgcrypt. The x86_64 run is in the
+suite; aarch64 remains for the CI matrix.
 
 ** Phase 2a: layered garbling (issue #3)
 
@@ -993,7 +993,8 @@ build; the suite is green; the review is signed off.
   X25519 public key, tampered header, tampered nonce, tampered tag, unknown
   suite, non-zero flags, truncated body, trailing bytes, non-canonical Base16,
   a BWK3 envelope through the BWK5 opener.
-- *Interop:* OpenSSL 3.5 =X25519MLKEM768= for the hybrid secret; a second
+- *Interop:* OpenSSL 3.5's ML-KEM-768 and X25519 component operations,
+  concatenated in RFC 10024 order, for the hybrid secret; a second
   implementation for the full envelope.
 - *Property:* ~string-ungarble(string-garble(s))~ returns ~s~ for random
   strings; Base16 round-trips; no plaintext before the tag; sealing twice gives
@@ -1015,10 +1016,9 @@ build; the suite is green; the review is signed off.
 - *libgcrypt.* The KEM API arrived in 1.11, but the final FIPS 203 ML-KEM
   parameter sets and the current interop fixes are in the 1.12 line. Require
   1.12.4 or newer for BWK5, and keep =bwk5-available?= false on older
-  libraries. The Guix channel currently pins 1.11.0; the plan must bump the
-  package or add a =libgcrypt-next= input, and update =default.nix=,
-  =flake.nix=, =manifest.scm=, =channels.scm=, =Dockerfile= and =packaging/=
-  together.
+  libraries. The Guix manifest pins 1.12.4 and the suite runs against it. The
+  Nix, Docker and distribution recipes take libgcrypt from their package set;
+  their CI must run =bwk5-available?= before it publishes a BWK5 build.
 - *OpenSSL.* 3.5 or newer is a test dependency for the interop check. It is not
   a runtime dependency; the project still spawns no subprocess.
 - *Guile.* 3.0, as today. The FFI bindings use =(system foreign)=, which is
@@ -1103,8 +1103,9 @@ can disagree with one without re-reading the whole document.
   words used here.
 - [[https://www.youtube.com/watch?v=_MoRcYLN-7U][Computerphile: Post Quantum
   Cryptography]] -- the background video linked from the issue.
-- [[https://docs.openssl.org/master/man7/EVP_PKEY-MLX-KEM/][OpenSSL:
-  EVP_PKEY-MLX-KEM]] -- the hybrid key type used as an interop oracle.
+- [[https://docs.openssl.org/master/man7/EVP_PKEY-ML-KEM/][OpenSSL:
+  EVP_PKEY-ML-KEM]] -- the ML-KEM component used with X25519 as the interop
+  oracle.
 - [[https://gnupg.org/software/libgcrypt/][libgcrypt]] -- the KEM API
   (=gcry_kem_keypair=, =gcry_kem_encap=, =gcry_kem_decap=) and the
   =GCRY_KEM_MLKEM768= algorithm.

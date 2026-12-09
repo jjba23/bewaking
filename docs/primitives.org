@@ -130,27 +130,68 @@ The layers above composed into an envelope are pinned by the known-answer
 vectors in [[file:../resources/vectors/bwk3-vectors.json][resources/vectors]],
 specified in [[file:wire.org][Wire format specification]].
 
-* Post-quantum primitives (planned)
+* Post-quantum primitives
 :PROPERTIES:
 :CUSTOM_ID: post-quantum-primitives
 :END:
 
-BWK5 will add these primitives to the native layer. The names are working
-names, not a released API.
+These are the Phase 1 BWK5 primitives. They are exported from ~(bewaking
+crypto)~ and need libgcrypt 1.12.4 or newer, the release with the final FIPS 203
+ML-KEM-768 and the KEM API. ~bwk5-available?~ returns ~#f~ on an older library,
+and the KEM functions then raise a clear error; they do not return a wrong
+result silently. The Guix manifest pins 1.12.4.
 
-| Primitive                        | Role                                                   |
-|----------------------------------+--------------------------------------------------------|
-| ML-KEM-768 key pair              | FIPS 203 lattice KEM, the post-quantum half            |
-| ML-KEM-768 encapsulate / decapsulate | the ciphertext and the 32-byte shared secret       |
-| X25519                           | the classical half, RFC 7748                           |
-| HKDF-SHA256                      | RFC 5869 extract-and-expand over the 64-byte secret   |
+| Function                       | Arguments                                            | Returns                                                    |
+|--------------------------------+------------------------------------------------------+------------------------------------------------------------|
+| ~bwk5-available?~              | none                                                 | ~#t~ on libgcrypt 1.12.4 or newer                          |
+| ~libgcrypt-version~            | none                                                 | the loaded library's version string                        |
+| ~ml-kem-768-keypair~           | none                                                 | 1184-byte public key, 2400-byte secret key                 |
+| ~ml-kem-768-keypair-from-seed~ | 64-byte =d || z= seed                                | the same pair, deterministically                           |
+| ~ml-kem-768-encapsulate~       | 1184-byte public key, optional =#:random=            | 1088-byte ciphertext, 32-byte shared secret                |
+| ~ml-kem-768-decapsulate~       | 2400-byte secret key, 1088-byte ciphertext           | 32-byte shared secret                                      |
+| ~x25519-keypair~               | none                                                 | 32-byte public key, 32-byte secret key                     |
+| ~x25519-encapsulate~           | 32-byte public key                                   | 32-byte ephemeral public key, 32-byte shared secret; raises if it is all zero |
+| ~x25519-decapsulate~           | 32-byte secret key, 32-byte ephemeral public key     | 32-byte shared secret; raises if it is all zero            |
+| ~bwk5-hybrid-keypair~          | none                                                 | 1216-byte public key, 2432-byte secret key                 |
+| ~bwk5-hybrid-encapsulate~      | 1216-byte public key, optional =#:ml-kem-random=     | 1120-byte ciphertext, 64-byte shared secret                |
+| ~bwk5-hybrid-decapsulate~      | 2432-byte secret key, 1120-byte ciphertext           | 64-byte shared secret                                      |
+| ~hkdf-sha256~                  | =ikm=, =salt=, =info=, =length=                      | the derived bytevector                                     |
+| ~hkdf-sha256-extract~          | =salt=, =ikm=                                        | the 32-byte pseudorandom key                               |
+| ~hkdf-sha256-expand~           | =prk=, =info=, =length=                              | the derived bytevector                                     |
+| ~hmac-sha256-bytes~            | bytevector =key=, bytevector =message=                | the 32-byte HMAC-SHA256                                    |
 
-They come from libgcrypt's KEM API (=gcry_kem_*= with =GCRY_KEM_MLKEM768= and
-=GCRY_KEM_RAW_X25519=), bound with Guile's FFI in the same style as the
-existing cipher and KDF bindings. HKDF is built on the HMAC-SHA256 the module
-already uses, so there is no new Scheme dependency.
+The hybrid strings are the component strings one after the other, ML-KEM
+first: public key = ML-KEM || X25519, secret key = ML-KEM || X25519, ciphertext
+= ML-KEM || X25519, shared secret = ML-KEM || X25519. That is the RFC 10024
+=X25519MLKEM768= order. The sizes are fixed; a function refuses a bytevector of
+the wrong length.
 
-None of these are exported yet. The exact key schedule, the sizes and the test
-vectors are in [[file:bwk5.org][BWK5: hybrid post-quantum envelopes]].
+The encapsulation path also applies the FIPS 203 modulus check to the 1184-byte
+public key; libgcrypt's KEM entry point does not reject a non-canonical key by
+itself.
+
+~ml-kem-768-keypair-from-seed~ is the deterministic form the ACVP vectors use.
+~ml-kem-768-encapsulate~ takes the 32-byte FIPS 203 randomness =m= as
+=#:random= for a known-answer test. ~x25519-encapsulate~ draws its ephemeral
+scalar itself; the RFC 7748 vector is checked through ~x25519-decapsulate~.
+Garbling and the BWK5 envelope are later phases; this namespace is the
+primitive layer.
+
+The known-answer tests are in
+[[file:../resources/vectors/bwk5-primitives.json][resources/vectors/bwk5-primitives.json]]:
+NIST ACVP ML-KEM-768 key generation, encapsulation and decapsulation, RFC 7748
+X25519, RFC 5869 HKDF-SHA256, and an OpenSSL 3.5 component vector. The OpenSSL
+vector is a test oracle, not a runtime dependency.
+
+#+begin_src scheme
+(use-modules (bewaking crypto))
+
+(bwk5-available?)                         ; => #t on libgcrypt 1.12.4+
+
+(let-values (((public secret) (bwk5-hybrid-keypair)))
+  (let-values (((ciphertext shared) (bwk5-hybrid-encapsulate public)))
+    (equal? shared (bwk5-hybrid-decapsulate secret ciphertext))))
+;; => #t
+#+end_src
 
 ----------------

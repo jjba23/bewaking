@@ -54,12 +54,42 @@ on legible, maintainable tests.  Veritas shuffles tests and runs them
 concurrently by default.")
     (license license:lgpl3+)))
 
+;; libgcrypt 1.12.4 is the first release with the final ML-KEM-768 and the
+;; deterministic encapsulation seed the ACVP vectors use.  Guix's default is
+;; 1.11.0, so this package and the two bindings that depend on it are pinned.
+(define-public libgcrypt-1.12.4
+  (package
+    (inherit libgcrypt)
+    (version "1.12.4")
+    (source
+     (origin
+       (method url-fetch)
+       (uri (string-append
+             "https://gnupg.org/ftp/gcrypt/libgcrypt/libgcrypt-"
+             version ".tar.bz2"))
+       (sha256
+        (base32 "03k67pm978f2zbgmngljl0g7i0c9qv67fngnl9whwlbri3s6hzyp"))))))
+
+(define-public guile-gcrypt-1.12.4
+  (package
+    (inherit guile-gcrypt)
+    (inputs
+     (modify-inputs (package-inputs guile-gcrypt)
+       (replace "libgcrypt" libgcrypt-1.12.4)))))
+
+(define-public guile-uuid-1.12.4
+  (package
+    (inherit guile-uuid)
+    (propagated-inputs
+     (modify-inputs (package-propagated-inputs guile-uuid)
+       (replace "guile-gcrypt" guile-gcrypt-1.12.4)))))
+
 (packages->manifest
  (list guile-3.0-latest
        ;; Runtime: libgcrypt bindings (guile-uuid needs them too, and the
        ;; native AES/PBKDF2 layer speaks to libgcrypt through Guile's FFI).
-       guile-gcrypt
-       guile-uuid
+       guile-gcrypt-1.12.4
+       guile-uuid-1.12.4
        ;; Development and testing.
        guile-veritas
        guile-ares-rs
