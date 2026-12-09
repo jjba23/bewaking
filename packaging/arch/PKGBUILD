@@ -1,7 +1,7 @@
 # bewaking
 #
 # SPDX-License-Identifier: MIT
-# Copyright ?? Josep Bigorra <jjbigorra@gmail.com>
+# Copyright © Josep Bigorra <jjbigorra@gmail.com>
 
 # Maintainer: Josep Bigorra <jjbigorra@gmail.com>
 pkgname=bewaking
@@ -26,7 +26,7 @@ makedepends=(
 )
 
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('0793db0205921b3bbe2d95abb606118e6c012f1ab5405c2d37756db1265170a6')
+sha256sums=('8eeefa54478701a04ce5552e029e034231291f1bc35b8b54fd74675b88cb7f5d')
 
 # NOTE: guile-uuid is not in the official repositories or the AUR yet; the
 # package builds once guile-uuid is available.
