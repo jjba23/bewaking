@@ -3,3 +3,4 @@ dist/
 doc/
 .nrepl-port
 reports/
+resources/interop/rust/target/

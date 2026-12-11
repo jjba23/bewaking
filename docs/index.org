@@ -18,7 +18,7 @@ The guide is split by topic; each document links onward where a topic continues.
 | [[file:wire.org][Wire format specification]] | The normative bytes: the sealed file, the BWK5-SYM and BWK5-HYB bodies, the BWK3 legacy path, and the vectors that pin them. |
 | [[file:bwk5.org][BWK5: post-quantum envelopes]] | The symmetric and hybrid envelopes: key schedule, wire layout, size budget, measurements and what they do and do not protect. |
 | [[file:bwk5-guide.org][BWK5 in practice]] | Choosing a suite, the seal and open paths as diagrams, worked examples for both suites, sizes, key rotation, failures, migration and the limits, in one page. |
-| [[file:../resources/interop/README.org][Independent implementation]] | A Python reader that opens both suites' vectors without the Guile code, and what its agreement does and does not prove. |
+| [[file:../resources/interop/README.org][Independent implementations]] | A Python reader and a Rust reader, each opening both suites' vectors without the Guile code, and what their agreement does and does not prove. The Guile implementation is canonical. |
 | [[file:cli.org][Command-line interface]] | Key generation, token, object and password commands, key sources, rotation options and exit codes. |
 | [[file:primitives.org][Cryptographic primitives]] | Base16/Base64/Base64url, HMAC-SHA256, PBKDF2, Argon2id, AES-CBC/GCM, ML-KEM-768, X25519, HKDF-SHA256 and OpenSSL interoperability. |
 | [[file:passwords.org][Passwords]] | Strength scoring and generation, plus Argon2id PHC storage and verification. |

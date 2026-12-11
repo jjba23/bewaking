@@ -819,15 +819,18 @@ randomness - so the file records envelopes rather than a recipe. That means the
 vectors pin the *open* path only: they cannot check that a sealer draws fresh
 values, and they were produced by the implementation they test.
 
-[[file:../resources/interop/README.org][The interoperability note]] records the
-second implementation, =resources/interop/bwk5_open.py=, which was written from
-this document and from the design, without the Guile source, and which opens all
-three envelopes to their recorded plaintext. It needs only Python and OpenSSL
-3.5. Its verdict is the conformance test for this section, and it fails loudly
-rather than skipping a check.
+[[file:../resources/interop/README.org][The interoperability note]] records
+the two independent implementations: =resources/interop/bwk5_open.py=, Python on
+OpenSSL, and =resources/interop/rust/=, Rust on widely used crates. Both were
+written from this document and from the design, without the Guile source. Both
+open all three envelopes to their recorded plaintext and refuse the tampered
+forms. They need only their own toolchain and the platform's OpenSSL. Their
+verdict is the conformance test for this section, and each fails loudly rather
+than skipping a check.
 
-That second implementation was written by the same project, so it is not the
-external review the design still asks for. The =BWK5-HYB= bytes here are
+The Guile implementation in =src/= is *canonical*: it produced these vectors.
+Both readers were written by the same project, so agreement between the three is
+not the external review the design still asks for. The =BWK5-HYB= bytes here are
 normative *for what is implemented* and not yet reviewed by anyone outside.
 
 ** The BWK5-SYM vectors
@@ -849,7 +852,7 @@ and the three values the sealer drew:
 
 Unlike the hybrid file, this one pins the *seal* path as well as the open path:
 sealing is deterministic once those three draws are fixed, so a rewrite that
-changes a byte fails here. The independent reader opens every vector, including
+changes a byte fails here. The independent readers open every vector, including
 the Argon2id one through OpenSSL 3.2's Argon2id KDF, and refuses a tampered KDF
 identifier and a tampered Argon2id cost before it spends the cost.
 
@@ -889,17 +892,17 @@ that a reader of this document knows exactly how far its authority reaches:
 | =0x01=, BWK5-SYM                       | specified here, pinned by =bwk5-sym-vectors.json=          |
 | the hybrid key schedule and commitment | specified here, pinned by the same file                    |
 | the three garbles                     | specified here, round-tripped at every length 0 to 256     |
-| a second implementation                | =resources/interop/bwk5_open.py=, opens both suites and the token layer |
+| two independent implementations        | =resources/interop/bwk5_open.py= and =resources/interop/rust/=, each opens both suites and the token layer |
 | an implementation by another project   | *outstanding*                                              |
 | an external cryptographic review       | *outstanding*                                              |
 | the token payload under =BWK5=         | specified here, pinned by =bwk5-tokens.json= for both suites |
 | the key files, key ring and CLI        | implemented, not specified here                            |
 | =BWK3=                                 | readable, through the explicit legacy path only             |
 
-The second implementation was written from this document and from
-[[file:bwk5.org][the design]] by the same project that wrote the Guile code, so
-agreement between the two shows that the document is followable and that the
-vectors are readable. It does not show that the design is right. That is what
-the external review is for, and until it is signed off these bytes should be
-treated as stable and reviewable rather than as audited.
+The two independent implementations were written from this document and from
+[[file:bwk5.org][the design]] by the same project that wrote the canonical Guile
+code, so agreement between the three shows that the document is followable and
+that the vectors are readable. It does not show that the design is right. That
+is what the external review is for, and until it is signed off these bytes
+should be treated as stable and reviewable rather than as audited.
 

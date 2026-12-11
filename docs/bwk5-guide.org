@@ -500,24 +500,30 @@ again. Every failed line is reported with its number, and the command exits 1.
 :CUSTOM_ID: verify-the-vectors-yourself
 :END:
 
-Two checks decide whether the format is what this page says.
+Three checks decide whether the format is what this page says. The first runs
+the *canonical* implementation, the Guile Scheme code in =src/=; the other two
+run readers written from the specification, which share no code with it.
 
 #+begin_src shell
-# 1. The library reproduces and opens every pinned vector.
+# 1. The canonical implementation reproduces and opens every pinned vector.
 guile -L ./src -L ./test -c '((@ (veritas runner) run-tests))'
 
 # 2. A reader written from the specification opens the same bytes.
 python3 resources/interop/bwk5_open.py
+
+# 3. A second reader, in another language, opens them too.
+cd resources/interop/rust && cargo run --release
 #+end_src
 
-The first prints a global total of files, suites, tests and assertions. The
-second prints one line per envelope, token and sealed file, and exits 0 only if
-every one opened to its recorded value. It needs Python 3 and OpenSSL 3.5, and
-it is test scaffolding: bewaking itself needs neither.
+The first prints a global total of files, suites, tests and assertions. Each
+reader prints one line per envelope, token and sealed file, and exits 0 only if
+every one opened to its recorded value. The Python reader needs Python 3 and
+OpenSSL 3.5; the Rust reader needs a Rust toolchain. Both are test scaffolding:
+bewaking itself needs neither.
 
 What that proves: the document is followable, the bytes carry what they claim,
 and a change to the pipeline breaks a test before it ships. What it does not
-prove: that the design is right. Two implementations by the same project, both
+prove: that the design is right. Three implementations by the same project,
 reading the same vectors, can agree and still be wrong together. That is what an
 external review is for.
 
@@ -528,8 +534,8 @@ external review is for.
 
 Read this before choosing BWK5 for a threat model it does not serve.
 
-- *Not audited.* The design is specified, implemented twice and pinned by
-  vectors. It has not had an external cryptographic review.
+- *Not audited.* The design is specified, implemented three times and pinned
+  by vectors. It has not had an external cryptographic review.
 - *No sender authentication.* Anyone with the recipient public key can seal a
   valid envelope. The recipient learns that the envelope is for them, and
   nothing about who made it. A signature or an authenticated transport is a
@@ -588,7 +594,8 @@ anyone who reads the source. They are obfuscation.
 :END:
 
 No. All cryptography runs inside the Guile process through libgcrypt. OpenSSL is
-used to generate and check test vectors, and by the independent reader.
+used to generate and check test vectors, and by the Python reader. The Rust
+reader uses widely used Rust crates instead.
 
 ** What happens if two envelopes are sealed with the same bytes?
 :PROPERTIES:
@@ -632,5 +639,5 @@ need the whole path to be post-quantum, seal to a recipient key with BWK5-HYB.
 | [[file:bwk5.org][BWK5 design]] | why each decision was made, the measurements, and the alternatives rejected |
 | [[file:sealing.org][Sealed envelopes and key rotation]] | the API surface and key rotation in the token and object paths |
 | [[file:security.org][Security model]] | the threat model, keys, and what the source gives an attacker |
-| [[file:../resources/interop/README.org][Independent implementation]] | the Python reader and what its agreement proves |
+| [[file:../resources/interop/README.org][Independent implementations]] | the Python and Rust readers, how to run them, and what their agreement proves |
 | [[file:../resources/vectors/README.org][Test vectors]] | the five vector files and how to regenerate them |

@@ -23,6 +23,25 @@ All cryptography runs inside the Guile process. Bewaking spawns no subprocess,
 needs no external command-line tool at runtime, and produces the same payload
 layout as ~openssl enc -aes256 -pbkdf2~.
 
+* Three implementations, one canonical
+:PROPERTIES:
+:CUSTOM_ID: implementations
+:END:
+
+- The *Guile Scheme implementation in =src/= is canonical*. It is what the
+  library, the command-line tool and the test suite run, and it is what produced
+  every published vector. When this README, a document or a release note says
+  "the implementation", it means this one.
+- =resources/interop/bwk5_open.py= is a reader written from
+  [[file:docs/wire.org][the specification]], in Python, on top of OpenSSL.
+- =resources/interop/rust/= is a reader written from the same specification, in
+  Rust, on widely used crates.
+
+The two readers share no code with the canonical implementation, and no code
+with each other. They exist to disagree: when all three open the same bytes, the
+document is followable by someone who has not read the Scheme. They do not make
+the format audited, and they do not replace the external review.
+
 * Status
 :PROPERTIES:
 :CUSTOM_ID: status
@@ -32,7 +51,7 @@ layout as ~openssl enc -aes256 -pbkdf2~.
   =open-envelope= accepts; =BWK3= is read through =open-legacy-envelope= in the
   library or =--format bwk3= on the command line.
 - The format is specified in [[file:docs/wire.org][the wire format specification]], pinned by
-  vectors, and opened by an independent implementation. It has not had an
+  vectors, and opened by two independent implementations. It has not had an
   external cryptographic review.
 - =BWK5-SYM= is compact enough for cookies. =BWK5-HYB= is for sealed files,
   objects and carriers where the KEM material fits.
@@ -72,8 +91,8 @@ Bewaking is designed to fail closed:
 
 The threat model, key handling and the honest limits are in
 [[file:docs/security.org][the security model]]. The audit status is stated
-plainly there and in the release notes: implemented twice and pinned by vectors,
-not reviewed by an outside cryptographer. Report a vulnerability privately, not
+plainly there and in the release notes: implemented three times and pinned by
+vectors, not reviewed by an outside cryptographer. Report a vulnerability privately, not
 in a public issue: [[file:SECURITY.md][SECURITY.md]].
 
 * Verification
@@ -82,18 +101,19 @@ in a public issue: [[file:SECURITY.md][SECURITY.md]].
 :END:
 
 #+begin_src shell
-# The suite: 10 files, 68 suites, 230 tests.
+# The canonical implementation's suite: 11 files, 69 suites, 238 tests.
 maak test
 
-# A second implementation, written from the specification, sharing no code.
+# Two readers written from the specification, sharing no code.
 python3 resources/interop/bwk5_open.py
+cd resources/interop/rust && cargo run --release
 
 # The reproducible benchmark and its recorded environment.
 guix shell -m manifest.scm -- guile -L ./src benchmark/benchmark.scm
 #+end_src
 
-The interop script opens the BWK5-HYB and BWK5-SYM vectors and refuses the
-tampered forms. [[file:benchmark/results.org][benchmark/results.org]] is one
+Each reader opens the BWK5-HYB and BWK5-SYM vectors and the token and
+sealed-file vectors, and refuses the tampered forms. [[file:benchmark/results.org][benchmark/results.org]] is one
 recorded run of the benchmark; re-run it on your machine for your own numbers.
 
 * Installation and quick start
@@ -190,9 +210,10 @@ Why it is built the way it is:
   decrypted before the outer tag verifies, and expiry is the only answer that
   differs, because it is only reachable by someone who could already open the
   envelope.
-- *Two implementations agree.* A Python reader written from the specification,
-  sharing no code with this one, opens the published vectors and checks the
-  fingerprint, the commitment and the associated data:
+- *Three implementations agree.* Two readers written from the specification,
+  one in Python and one in Rust, share no code with this one or with each
+  other, and open the published vectors while checking the fingerprint, the
+  commitment and the associated data:
   [[file:resources/interop/README.org][resources/interop]].
 - *Pinned and measured.* Published vectors, round-trips from an empty payload to
   1 MiB, a flipped bit refused in every region of the body and every header

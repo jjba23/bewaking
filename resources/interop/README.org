@@ -6,32 +6,56 @@
 
 [[file:../../docs/index.org][Documentation index]] | [[file:../../docs/wire.org][Wire format]]
 
-* What this is
+* Three implementations, one canonical
 :PROPERTIES:
-:CUSTOM_ID: what-this-is
+:CUSTOM_ID: three-implementations
 :END:
 
-=bwk5_open.py= is a second implementation of the BWK5 open path, written from
-[[file:../../docs/wire.org][the specification]] and not from =(bewaking bwk5)= or
-=(bewaking bewaking)=.  It shares no code with the library: it parses the
-envelope, removes the three garbles, derives the keys, checks the commitment,
-and decrypts, using only the platform for the primitives.  It reads both
-suites: =0x02=, BWK5-HYB, and =0x01=, BWK5-SYM.
+| Implementation | Language | Role |
+|---|---|---|
+| [[file:../../src/bewaking/][src/bewaking/]] | Guile Scheme | *canonical*: the library, the CLI, the test suite, and the code that produced every published vector |
+| =bwk5_open.py= | Python, on OpenSSL | a reader written from the specification, sharing no code with the library |
+| =rust/= | Rust, on widely used crates | a second reader written from the same specification, sharing no code with the library or with the Python one |
 
-It also reads =bwk5-tokens.json=, which is the layer above the envelope: it
+The Guile implementation is the reference. It defines what a bewaking envelope
+is, and the vectors are its output, so it is what every other implementation is
+checked against. The two readers exist to answer one question the library cannot
+answer about itself: does the specification, followed without the Scheme,
+produce a reader that opens the same envelopes? A format whose only
+implementation is the one that produced its vectors has not been tested, only
+recorded.
+
+Two readers in two languages make that question sharper. Python on OpenSSL and
+Rust on RustCrypto reach the same plaintext by different code paths, with
+different ML-KEM, X25519, AES and Argon2id implementations, so a shared mistake
+has to be a shared *reading of the document*, not a shared bug in one library.
+That is stronger evidence than either reader alone. It is still not the external
+review, and this file says so below.
+
+* What the readers do
+:PROPERTIES:
+:CUSTOM_ID: what-the-readers-do
+:END:
+
+Both are open-path readers for BWK5. Each parses the envelope, removes the three
+garbles, derives the keys, checks the fingerprint and the commitment, decrypts
+the outer GCM and the inner CBC, removes the payload garble, and compares the
+plaintext with the recorded one. Each opens both suites: =0x02=, BWK5-HYB, and
+=0x01=, BWK5-SYM, under PBKDF2 and under Argon2id.
+
+Each also reads =bwk5-tokens.json=, which is the layer above the envelope: it
 decodes the token datum from the plaintext it opened and compares it with the
 recorded text, so the serialization is checked by a reader that never calls
 Guile's ~write~, and it checks that the sealed file is the header line and the
 one body line it claims to be.
 
-It exists to answer one question the library cannot answer about itself: does
-the design document, read by someone who has not seen the code, produce a
-reader that opens the same envelopes?  A format whose only implementation is
-the one that produced its vectors has not been tested, only recorded.
+Each also runs negative checks. A tampered creation time, key id, suite byte,
+KDF id, fingerprint byte, tag byte, padded body and non-canonical Base64url
+spelling must all be refused, or the opening checks prove nothing.
 
-* Running it
+* Running the Python reader
 :PROPERTIES:
-:CUSTOM_ID: running-it
+:CUSTOM_ID: running-the-python-reader
 :END:
 
 #+begin_src shell
@@ -39,24 +63,22 @@ python3 resources/interop/bwk5_open.py
 #+end_src
 
 It needs no arguments and no installation, and it works from any directory
-because it finds the vectors beside itself.  With no argument it opens the
-hybrid file, the symmetric one and the token file; an argument names a single
-vector file.
-The exit status is 0 only when every envelope opens to its recorded plaintext;
-=--quiet= drops the self-check and refusal lines and keeps one line per vector.
+because it finds the vectors beside itself. With no argument it opens the hybrid
+file, the symmetric one and the token file; an argument names a single vector
+file. The exit status is 0 only when every envelope opens to its recorded
+plaintext; =--quiet= drops the self-check and refusal lines and keeps one line
+per vector.
 
-Nothing outside a stock toolchain is required:
-
-| Piece                | Provided by                                                  |
-|----------------------+--------------------------------------------------------------|
-| Python               | 3.14.10 (main, Nov 28 2026) [GCC 14.2.1 20250405] on linux-x86_64 |
-| OpenSSL              | 3.5.10 1 Dec 2026 (Library: OpenSSL 3.5.10 1 Dec 2026)        |
-| ML-KEM-768           | =openssl pkeyutl -decap=                                     |
-| Argon2id             | =openssl kdf=, the =ARGON2ID= provider added in OpenSSL 3.2  |
-| AES-256-GCM, AES-256-CBC | =libcrypto= through =ctypes= (EVP)                       |
+| Piece                    | Provided by                                                  |
+|--------------------------+--------------------------------------------------------------|
+| Python                   | 3.14.10 (main, Nov 28 2026) [GCC 14.2.1 20250405] on linux-x86_64 |
+| OpenSSL                  | 3.5.10 1 Dec 2026 (Library: OpenSSL 3.5.10 1 Dec 2026)        |
+| ML-KEM-768               | =openssl pkeyutl -decap=                                     |
+| Argon2id                 | =openssl kdf=, the =ARGON2ID= provider added in OpenSSL 3.2  |
+| AES-256-GCM, AES-256-CBC | =libcrypto= through =ctypes= (EVP)                           |
 | PBKDF2, SHA-256, HMAC, HKDF, X25519 | =hashlib=, =hmac=, and 40 lines of Python, self-tested |
 
-OpenSSL 3.5 is the first line with ML-KEM, so it is a hard floor.  Python's
+OpenSSL 3.5 is the first line with ML-KEM, so it is a hard floor. Python's
 =hashlib= and =hmac= cover the hashing; =cryptography= is deliberately not a
 dependency, because it is not installed here and because the check is worth
 more when it is easy to run.
@@ -70,17 +92,52 @@ a =PrivateKeyInfo= with OID =2.16.840.1.101.3.4.4.2= and puts the 2400 bytes
 directly in the =privateKey= OCTET STRING.
 
 That is the "expanded key" spelling, and it is the one OpenSSL 3.5.10 accepts
-from this input.  It also accepts =SEQUENCE { OCTET STRING seed(64), OCTET
+from this input. It also accepts =SEQUENCE { OCTET STRING seed(64), OCTET
 STRING dk(2400) }=, which is what =openssl genpkey -algorithm ML-KEM-768=
 writes; passing the dk as the single element of such a SEQUENCE, or passing a
-zero seed alongside it, is refused.  The vectors carry no seed, only the
+zero seed alongside it, is refused. The vectors carry no seed, only the
 expanded half, so the bare form is the one used, and a decapsulation through it
 reproduces the NIST ACVP tcId 59 answer byte for byte.
+
+* Running the Rust reader
+:PROPERTIES:
+:CUSTOM_ID: running-the-rust-reader
+:END:
+
+#+begin_src shell
+cd resources/interop/rust
+cargo run --release
+#+end_src
+
+It reads the same three files by default and takes a vectors directory as its
+only argument. =--quiet= drops the self-check and refusal lines. The exit status
+is 0 only when every vector opens. The crate has no build script and no
+network access at run time; =Cargo.lock= is committed so a build is the same
+set of versions everywhere.
+
+| Piece                | Provided by                                          |
+|----------------------+------------------------------------------------------|
+| Rust                 | 1.99.0 (2026-09-28), edition 2021                    |
+| ML-KEM-768           | =ml-kem= 0.2 (RustCrypto, FIPS 203)                  |
+| X25519               | =x25519-dalek= 2                                     |
+| AES-256-GCM          | =aes-gcm= 0.10 (RustCrypto)                          |
+| AES-256-CBC          | =aes= 0.8 with =cbc= 0.1, no padding (checked here)  |
+| Argon2id             | =argon2= 0.5 (RustCrypto, RFC 9106)                  |
+| SHA-256, HMAC, HKDF  | =sha2= 0.10 and =hmac= 0.12                           |
+| Base64 and garbles   | this crate, so the canonical rules are visible       |
+
+The reader implements HKDF from RFC 5869 and PBKDF2 from RFC 8018 on top of
+=hmac=, rather than importing a KDF crate, so the labels, the
+counter bytes and the block order are all in the open in one file. It
+self-checks them against the RFC vectors in =bwk5-primitives.json= before it
+opens anything.
 
 * The output
 :PROPERTIES:
 :CUSTOM_ID: the-output
 :END:
+
+The Python reader, on this checkout:
 
 #+begin_src text
 self-check ok: x25519, hkdf-case1-prk, hkdf-case1-okm, hkdf-case3-prk, hkdf-case3-okm, ml-kem-768-decap, aes-256-gcm-empty, aes-256-gcm-block, aes-256-gcm-refuses-a-bad-tag, aes-256-cbc, g1-g2-g3-inverses-0..256
@@ -104,8 +161,33 @@ ok    sealed-file-sym header and one body line  key=default
 all 4 token and sealed-file vectors opened and matched the record
 #+end_src
 
+The Rust reader prints the same checks in its own words. It reports the same
+plaintext, the same token datum and the same refusals, and it exits 0:
+
+#+begin_src text
+self-check ok: x25519, hkdf-case1, hkdf-case3, ml-kem-768-decap, aes-256-gcm, aes-256-cbc, g1-g2-g3-inverses-0..256
+== bwk5-hyb-vectors.json ==
+refusals ok: changed-created-at, changed-key-id, padded-body, suite-downgraded-to-0x01, flipped-tag-byte, flipped-fingerprint-byte, base64url-refuses-non-canonical-spellings
+ok    empty         0 chars  key=pq-e9fdaa00941c9440  plaintext=""
+ok    sentence     43 chars  key=pq-e9fdaa00941c9440  plaintext="the quick brown fox jumps over the lazy dog"
+ok    utf8         17 chars  key=pq-e9fdaa00941c9440  plaintext="zażółć gęślą jaźń"
+all 3 BWK5-HYB envelopes opened and matched the recorded plaintext
+== bwk5-sym-vectors.json ==
+SYM refusals ok: changed-created-at, changed-key-id, padded-body, suite-changed-to-0x02, unknown-kdf-id, flipped-tag-byte, argon2id-memory-above-ceiling, argon2id-iterations-above-ceiling
+ok    pbkdf2-empty  0 chars  kdf=0x01  plaintext=""
+ok    pbkdf2-sentence 43 chars  kdf=0x01  plaintext="the quick brown fox jumps over the lazy dog"
+ok    argon2id     15 chars  kdf=0x02  plaintext="argon2id vector"
+all 3 BWK5-SYM envelopes opened and matched the recorded plaintext
+== bwk5-tokens.json ==
+ok    pbkdf2-token   744 chars  datum="((token-type . bewaking-token) (token-id . \"123e"
+ok    argon2id-token 797 chars  datum="((token-type . bewaking-token) (token-id . \"323e"
+ok    hybrid-token   2290 chars  datum="((token-type . bewaking-token) (token-id . \"223e"
+ok    sealed-file-sym header and one body line
+all 4 token and sealed-file vectors opened and matched the record
+#+end_src
+
 The hybrid key id and the token length change whenever that vector is
-regenerated, because each run draws a fresh key pair.  The two symmetric lines
+regenerated, because each run draws a fresh key pair. The two symmetric lines
 are stable: their draws are recorded.
 
 * What it proves
@@ -122,7 +204,7 @@ are stable: their draws are recorded.
   =salt=, =prk=, =k_inner=, =iv_inner=, =k_outer=, =k_commit= and =commitment=
   come out of an independent HKDF written from RFC 5869, and every one of the
   three commitments matches the one the sealer recorded.
-- The associated-data rule is the one the sealer used.  A GCM tag from a
+- The associated-data rule is the one the sealer used. A GCM tag from a
   different cryptographic library verifies over
   =transcript || commitment || nonce=; had the transcript been assembled
   differently, the tag would not.
@@ -133,54 +215,55 @@ are stable: their draws are recorded.
 - The layered garble is invertible exactly as specified: =g1=, =g2= and =g3=
   round-trip at every length from 0 to 256, and the shipped envelopes carry the
   three stages in the order the document gives.
-- The non-ASCII vector opens, which pins the *unit* of the inner garble: it
-  counts characters, not bytes, or that vector would come out mangled.
-- The symmetric suite is equally reproducible.  The three BWK5-SYM vectors open
+- The non-ASCII vector opens in both readers, which pins the *unit* of the
+  inner garble: it counts characters, not bytes, or that vector would come out
+  mangled.
+- The symmetric suite is equally reproducible. The three BWK5-SYM vectors open
   from the two shared keys under both PBKDF2 and Argon2id, and a tampered KDF
   identifier, a tampered Argon2id memory cost and a tampered pass count are all
-  refused.  The Argon2id key comes from OpenSSL's =ARGON2ID= KDF, a different
-  implementation from the libgcrypt one the sealer used, so this is a second
-  derivation as well as a second parser.  The SYM file also pins the seal path,
-  because its three draws are recorded and the Guile suite reproduces every
-  byte.
-- The token datum is readable from the bytes alone.  The four token and
-  sealed-file vectors open, their plaintext Base64-decodes to the recorded
-  =payloadText= character for character, and the field order is the one
-  =docs/wire.org= writes.  That is what
-  pins the datum: it travels with the vector, so an implementation in any
-  language can check its own serializer without reimplementing the envelope
-  first.  The sealed file is checked as text, and its one body line is the
-  envelope that opens.
+  refused. Argon2id comes from OpenSSL in one reader and from RustCrypto in the
+  other, two implementations again different from the libgcrypt one the sealer
+  used. The SYM file also pins the seal path, because its three draws are
+  recorded and the Guile suite reproduces every byte.
+- The token datum is readable from the bytes alone, in two languages. The four
+  token and sealed-file vectors open, their plaintext Base64-decodes to the
+  recorded =payloadText= character for character, and the field order is the
+  one =docs/wire.org= writes. That is what pins the datum: it travels with the
+  vector, so an implementation in any language can check its own serializer
+  without reimplementing the envelope first. The sealed file is checked as
+  text, and its one body line is the envelope that opens.
 
 Everything above is checked on every run, not once: the self-check line and
-the refusal line are recomputed each time the script runs.
+the refusal line are recomputed each time either reader runs.
 
 * What it does not prove
 :PROPERTIES:
 :CUSTOM_ID: what-it-does-not-prove
 :END:
 
-- *Not an independent review.*  One person writing one reader is not the
-  external review the design still asks for.  The same reading mistake made
-  twice looks like agreement.
+- *Not an independent review.*  One project writing three implementations is not
+  the external review the design still asks for. The same reading mistake made
+  three times looks like agreement.
+- *Not an implementation by another project.*  All three live in this
+  repository and answer to this project's reading of its own document.
 - *Not the hybrid seal path.*  ML-KEM encapsulation and X25519 draw fresh
-  randomness, so nothing here re-seals a hybrid envelope.  A sealer that
-  produced bodies this reader cannot parse would not be caught; only the bytes
-  the sealer actually wrote are tested.  The symmetric seal path *is* pinned by
-  the Guile suite against the same vectors, because its draws are recorded.
-- *Not the vectors' independence.*  The envelopes were sealed by the
-  implementation they test.  Agreeing with them shows the document and the
-  code agree, not that either is what a third party would build.
+  randomness, so no reader re-seals a hybrid envelope. A sealer that produced
+  bodies neither reader can parse would not be caught; only the bytes the
+  sealer actually wrote are tested. The symmetric seal path *is* pinned by the
+  Guile suite against the same vectors, because its draws are recorded.
+- *Not the vectors' independence.*  The envelopes were sealed by the canonical
+  implementation. Agreeing with them shows the document and the code agree, not
+  that either is what an outside party would build.
 - *Not the key ring, expiry policy, or the refusal indistinguishability the
-  design asks for.*  This file opens the envelopes and reports a reason for
+  design asks for.*  The readers open the envelopes and report a reason for
   every refusal, which is the opposite of the uniform answer a service must
   give.
 - *Not a side channel.*  X25519 and the comparisons here are straightforward
-  Python; =hmac.compare_digest= is used for the two secret comparisons, and
-  nothing else is constant time.
-- *Not the ML-KEM implementation.*  It is OpenSSL's.  A bug in libcrypto is
-  invisible from here, and so is the FIPS 203 encapsulation-key modulus check,
-  which only a sealer needs.
+  code; neither reader claims constant time except where the platform library
+  does.
+- *Not the ML-KEM implementation.*  It is OpenSSL's in Python and RustCrypto's
+  in Rust. A bug in either library is invisible from here, and so is the FIPS
+  203 encapsulation-key modulus check, which only a sealer needs.
 - *Not the size budget or the CLI.*  The sealed file is checked as far as its
   two-line text shape and its envelope; the library's CLI and the on-disk
   readers are not exercised here.
@@ -199,7 +282,7 @@ Each is either pinned by the vectors or flagged, never silently chosen.
 | Does the transcript include the trailing dot before the body? | No.  =BWK5.key.1.-= and then the body bytes.             |
 | Is the commitment inside the transcript?                     | No; the transcript stops before the commitment, and the commitment is then appended for the associated data. |
 | Is the tag part of the ciphertext field or separate?         | Separate: =ciphertext(n) tag(16)=, so the body's last 16 bytes are the tag. |
-| Which IV decrypts the inner CBC, the derived one or the stored one? | The stored one.  The vectors also satisfy =stored == okm[32 .. 48)=, so both readings agree on these envelopes; the script checks the equality and would notice a sealer that only derived it. |
+| Which IV decrypts the inner CBC, the derived one or the stored one? | The stored one.  The vectors also satisfy =stored == okm[32 .. 48)=, so both readings agree on these envelopes; both readers check the equality and would notice a sealer that only derived it. |
 | What unit does the inner garble count?                       | Characters.  The UTF-8 vector fails under a byte-wise =g1=. |
 | Does the envelope seal =g1(Base64(write(datum)))=?           | *No.*  The envelope garbles the string it is given. A token layer hands it =Base64(write(datum))=, so a token envelope carries that Base64; a bare =bwk5-hyb-seal= call does not. |
 | Is the inner Base64 padded?                                  | Padded when the length needs it: two of the three vectors end in one or two =~= characters, and the decode is the standard one. |
@@ -228,10 +311,10 @@ kind.  Two of the three vectors also end the inner Base64 with =1= or =2=
 padding characters, which is ordinary standard Base64 of the inner seal, so the
 absent Base64 is specifically the payload's.
 
-This reader follows the bytes, because the bytes are what an opener must parse.
+Both readers follow the bytes, because the bytes are what an opener must parse.
 A reader who assumes a second Base64 inside the envelope refuses every vector.
 
-The author of this file checked =src/bewaking/bwk5.scm= *after* the reader
+The author of the Python file checked =src/bewaking/bwk5.scm= *after* the reader
 worked, to find out whether the document or the sealer was stale.  The sealer
 builds the payload as
 

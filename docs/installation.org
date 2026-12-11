@@ -56,8 +56,9 @@ The outer, authenticating layer is AES-256-GCM.
 The BWK5-HYB envelope needs the same library: libgcrypt 1.12.4 or newer. Nothing
 else was added for it, and the recipient key files are text, so a deployment
 needs no new package to seal tokens and objects to a post-quantum key. The
-independent reader under =resources/interop= is test scaffolding: it needs Python
-3 and OpenSSL 3.5 or newer, and bewaking itself needs neither.
+independent readers under =resources/interop= are test scaffolding: the Python
+one needs Python 3 and OpenSSL 3.5 or newer, the Rust one needs a Rust
+toolchain, and bewaking itself needs neither.
 
 The BWK5-HYB primitives need libgcrypt 1.12.4 or newer for final ML-KEM and its
 KEM API; the Guix manifest pins that version. The library reports

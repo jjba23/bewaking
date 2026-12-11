@@ -104,8 +104,9 @@ can be read out of it instead of trusted. The X25519 half cannot be re-derived
 without an RFC 7748 ladder, which is why =key inspect= reports it as unverified
 rather than claiming it. The file format, the key schedule and the byte layout
 are specified normatively in [[file:wire.org::#the-bwk5-envelope][the wire format
-specification]], and the other side of the contract is a Python reader that opens
-the published vectors: [[file:../resources/interop/README.org][resources/interop]].
+specification]], and the other side of the contract is a pair of independent
+readers, in Python and in Rust, that open the published vectors:
+[[file:../resources/interop/README.org][resources/interop]].
 
 * Native cryptography
 :PROPERTIES:

@@ -183,12 +183,13 @@ that are pinned:
   the body, a bad commitment and altered data all produce the same message, and
   no plaintext exists before the outer tag verifies. Expiry is the only answer
   that differs, because reaching it already required opening the envelope.
-- *Two implementations read the same bytes.* A Python reader written from the
-  specification, sharing no code with this one, opens the published vectors and
-  checks the fingerprint, the commitment and the associated data:
-  [[file:../resources/interop/README.org][resources/interop]]. That shows the
-  format is specified well enough to be followed; it is not a substitute for the
-  external review, which is still outstanding.
+- *Three implementations read the same bytes.* The Guile implementation here is
+  the canonical one; two readers written from the specification, one in Python
+  and one in Rust, share no code with it or with each other, and both open the
+  published vectors while checking the fingerprint, the commitment and the
+  associated data: [[file:../resources/interop/README.org][resources/interop]].
+  That shows the format is specified well enough to be followed; it is not a
+  substitute for the external review, which is still outstanding.
 
 What BWK5 does not do: it is not audited yet, it does not authenticate the
 sender, it is not forward-secret against a stolen recipient key, and it does not

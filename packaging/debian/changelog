@@ -1,3 +1,19 @@
+bewaking (2.3.0-1) unstable; urgency=medium
+
+  * Adds a Rust reader for the BWK5 open path under
+    resources/interop/rust, written from the specification and sharing no code
+    with the library. It opens both suites and the token and sealed-file
+    vectors, refuses the tampered forms, and self-checks its primitives against
+    RFC 7748, RFC 5869, SP 800-38A and the NIST ACVP answer.
+  - States in the README and the documentation that the Guile Scheme
+    implementation is canonical, and that the Python and Rust readers are
+    independent checks rather than the canonical code.
+  No Scheme file changed and no envelope byte changed, so 2.2.0 and 2.3.0 read
+  each other's data. The external cryptographic review and an implementation by
+  another project remain outstanding.
+
+ -- Josep Bigorra <jjbigorra@gmail.com>  Fri, 11 Dec 2026 14:10:00 +0100
+
 bewaking (2.2.0-1) unstable; urgency=medium
 
   * Adds BWK5 in practice, a new guide with suite choice, worked examples for

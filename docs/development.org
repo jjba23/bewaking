@@ -92,9 +92,10 @@ Current coverage includes:
   =max-age-seconds=, authenticated metadata (rewriting the header breaks the
   tag), and keyring =not-before= / =not-after= windows,
 - AES-256-GCM and the KDFs behind the authenticated payload format: the payload
-  is reproduced byte for byte against an independent implementation under both
-  PBKDF2 and Argon2id, and a flipped ciphertext byte, a wrong key, altered
-  associated data or an unknown key-derivation id are all refused,
+  is reproduced byte for byte against two independent implementations, in
+  Python and in Rust, under both PBKDF2 and Argon2id, and a flipped ciphertext
+  byte, a wrong key, altered associated data or an unknown key-derivation id
+  are all refused,
 - the properties that make the source safe to publish: decrypted data is parsed
   with ~read~ and never evaluated (a sealed value that looks like a program
   comes back as a string, and Guile's ~#.~ is off), the attacker-chosen Argon2id

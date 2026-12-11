@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        2.2.0
+Version:        2.3.0
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,16 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Fri Dec 11 2026 Josep Bigorra <jjbigorra@gmail.com> - 2.3.0
+- Adds a Rust reader for the BWK5 open path under resources/interop/rust,
+  written from the specification and sharing no code with the library. It opens
+  both suites, the token and sealed-file vectors, and refuses the tampered
+  forms, so the format now has three implementations.
+- States in the README and the documentation that the Guile Scheme
+  implementation is the canonical one, and that the Python and Rust readers are
+  independent checks, not the canonical code and not a substitute for the
+  external review.
+- No Scheme file changed and no envelope byte changed.
 * Fri Dec 11 2026 Josep Bigorra <jjbigorra@gmail.com> - 2.2.0
 - Adds BWK5 in practice, a new guide with suite choice, worked examples for both
   suites, sizes, key rotation, the refusal order, migration and the limits.

@@ -1,0 +1,23 @@
+[package]
+name = "bwk5-open"
+version = "2.3.0"
+edition = "2021"
+description = "An independent BWK5 reader, written from docs/wire.org"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "bwk5-open"
+path = "src/main.rs"
+
+[dependencies]
+aes = "0.8.4"
+aes-gcm = "0.10.3"
+argon2 = "0.5.3"
+cbc = { version = "0.1.2", features = ["alloc"] }
+hex = "0.4.3"
+hmac = "0.12.1"
+ml-kem = "0.2.1"
+serde_json = "1.0"
+sha2 = "0.10.8"
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }

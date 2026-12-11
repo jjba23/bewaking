@@ -93,9 +93,10 @@ the obfuscation.
   envelope the *default* would change what every deployment ships, so it waits
   for the review rather than trading reviewability for adoption.
 - **An implementation by another project, and an external cryptographic
-  review.** Two implementations by this project show the specification is
-  followable; they do not show that the design is right. The review is the
-  remaining gate on calling the format audited.
+  review.** Three implementations by this project, the canonical Guile one and
+  two readers in Python and Rust, show the specification is followable; they do
+  not show that the design is right. The review is the remaining gate on
+  calling the format audited.
 - **Rehash on verify.** The parameters are in the PHC string and
   `verify-password` reads them. The hard part is the interface: the answer has to
   carry "this hash is below today's cost" without turning a verification into a

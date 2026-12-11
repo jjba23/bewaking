@@ -20,16 +20,17 @@ ships.
 - Implemented and released: the recipient-key mode of the token and object API,
   the text key files, =keygen --pq=, =key inspect= and the two recipient-key CLI
   flags (1.3.0).
-- Independently implemented: a Python reader that opens the published vectors
-  without the Guile code, in
-  [[file:../resources/interop/README.org][resources/interop]].
+- Independently implemented: two readers that open the published vectors
+  without the Guile code, one in Python and one in Rust, in
+  [[file:../resources/interop/README.org][resources/interop]]. The Guile
+  implementation in =src/= is the canonical one.
 - Implemented and pinned: =BWK5-SYM= (suite =0x01=), the one reader that
   dispatches on the version tag, the explicit =open-legacy-envelope= /
   =--format bwk3= path, recipient key-ring entries, =reseal-envelope=,
   =bewaking migrate=, and =bwk5-sym-vectors.json= (2.0.0).
 - Implemented and pinned: the token datum and the sealed file over both suites,
   =bwk5-tokens.json= (2.1.0). The symmetric tokens are reproduced byte for
-  byte, and the independent reader opens every one of them.
+  byte, and the independent readers open every one of them.
 - Still open: the external cryptographic review and an implementation by another
   project (issue #7). Neither can be closed by this project alone, and the
   release that makes =BWK5-HYB= the default writer waits for the review.
@@ -37,7 +38,7 @@ ships.
 The =BWK5-HYB= and =BWK5-SYM= bytes are normative in
 [[file:wire.org::#the-bwk5-envelope][the wire format specification]], each
 pinned by its own vector file and opened by the
-[[file:../resources/interop/README.org][independent implementation]].
+[[file:../resources/interop/README.org][independent implementations]].
 
 This page is the design: what was chosen, what was rejected and why. For the
 practical side -- which suite to pick, worked examples, sizes, key rotation,
@@ -51,8 +52,8 @@ half into a log; the opener authenticated a header it re-serialised, so =+1000=,
 accepted a non-integer timestamp and wrote an envelope nobody could parse again;
 and =object open= did not forward the recipient key it had resolved. The first
 two are the kind of finding that only an outside reader produces, which is the
-argument for the second implementation and the external review being part of this
-plan rather than an afterthought.
+argument for the independent implementations and the external review being part
+of this plan rather than an afterthought.
 
 The document has two jobs:
 
@@ -121,7 +122,7 @@ can name. These are the decisions, and what each one buys:
 | No plaintext before the outer tag                | a wrong key, an altered body and a wrong header all fail before a byte is decrypted |
 | One refusal message                              | an attacker who probes learns nothing from *how* it failed; expiry is the only distinguishable answer, because reaching it already required opening the envelope |
 | Unpadded Base64url, canonical only               | two thirds of the Base16 size, no escaping anywhere, and one byte string has one spelling |
-| Published vectors and a second implementation    | the format is specified well enough that a reader with no access to this code opens the same bytes |
+| Published vectors and two independent implementations | the format is specified well enough that readers in two other languages open the same bytes |
 
 The evidence, rather than the adjectives:
 
@@ -130,10 +131,12 @@ The evidence, rather than the adjectives:
   refused in every body region and every header field, the wrong key pair, the
   wrong public half, unknown suite, bad flags, truncation, a missing or doubled
   garble stage, expiry, and the header canonicalisation added after review.
-- [[file:../resources/interop/README.org][A Python reader]], written from the
-  specification, opens all three published vectors and checks the fingerprint,
-  the commitment and the associated data. It shares no code with the Guile
-  implementation and self-checks against RFC 7748 and RFC 5869.
+- [[file:../resources/interop/README.org][Two independent readers]], one in
+  Python and one in Rust, are written from the specification. Each opens all
+  three published vectors and checks the fingerprint, the commitment and the
+  associated data. They share no code with the canonical Guile implementation
+  or with each other, and each self-checks its primitives against RFC 7748,
+  RFC 5869 and the NIST ACVP answer.
 - [[#measurements][Measurements]]: seal and open are under a millisecond on an
   ordinary laptop, so nothing here argues for keeping the hybrid off a request
   path. Size, not speed, is what keeps it out of cookies.
@@ -651,11 +654,12 @@ k_commit = HKDF-Expand(prk, "bewaking/BWK5/HYB/v1/commit" || transcript, 32)
 commitment = HMAC-SHA256(k_commit, transcript)[0 .. 16)
 #+end_src
 
-** What two implementations can disagree on
+** What independent implementations can disagree on
 
 These are the points where the prose was ambiguous enough that a reader written
 from this page alone got a different answer. They are now fixed here and pinned
-by [[file:../resources/interop/README.org][the independent implementation]].
+by [[file:../resources/interop/README.org][the independent
+implementations]].
 
 1. *The header is four fields, version first*: =BWK5.<key-id>.<created-at>.<expires-at>=,
    with =-= for no expiry. The transcript is those bytes exactly as they appear
@@ -684,7 +688,8 @@ by [[file:../resources/interop/README.org][the independent implementation]].
    =dk=.* In an OpenSSL container that is a =PrivateKeyInfo= whose =privateKey=
    OCTET STRING holds those bytes; OpenSSL 3.5 also accepts a
    =seed || dk= SEQUENCE but not the =dk= as the sole element, which is the
-   one mistake to check first when a second implementation cannot decapsulate.
+   one mistake to check first when an independent implementation cannot
+   decapsulate.
 
 - HKDF is RFC 5869 with SHA-256. It is implemented on top of HMAC-SHA256, which
   the project already uses, so no new runtime dependency is needed. The
@@ -776,7 +781,7 @@ The implementation is =bwk5-sym-seal= / =bwk5-sym-open= in
 =(bewaking bewaking)=, and the bytes are normative in
 [[file:wire.org::#the-bwk5-sym-body][the wire format specification]].
 [[file:../resources/vectors/bwk5-sym-vectors.json][bwk5-sym-vectors.json]]
-pins the seal and open paths, and the independent reader opens it.
+pins the seal and open paths, and the independent readers open it.
 
 * Keys and key ids
 :PROPERTIES:
@@ -1152,8 +1157,8 @@ What the table says about the design:
 The hybrid construction is only as good as its implementation. libgcrypt's
 ML-KEM and X25519 code, the Guile FFI boundary, the KDF, the commitment check
 and the AEAD must all be correct. That is why the plan includes known-answer
-tests, interop tests, an external review and a second implementation before the
-format becomes the default.
+tests, interop tests, an external review and independent implementations
+before the format becomes the default.
 
 * Implementation plan
 :PROPERTIES:
@@ -1254,8 +1259,8 @@ pipeline changes until Phase 4 decides the migration.
   pair and three envelopes, each with the plaintext it must give back and the
   commitment its raw body must carry, opened at a fixed instant so a recorded
   expiry never starts failing. The file was produced by this implementation;
-  Phase 5's second implementation is what turns it into an interop check, and
-  the note in the file says so instead of claiming more.
+  Phase 5's independent implementations are what turn it into an interop
+  check, and the note in the file says so instead of claiming more.
 - [X] Measure key generation, encapsulation, decapsulation, seal and open on
   named hardware: see [[#measurements][Measurements]].
 
@@ -1338,6 +1343,7 @@ BWK5; migration reports every success and every failure; no silent fallback.
   primitives, CLI, installation and VISION.
 - [X] Write a second implementation that opens the vectors without reading the
   Guile source: [[file:../resources/interop/bwk5_open.py][resources/interop/bwk5_open.py]],
+  and, later, a third one in Rust under =resources/interop/rust/=,
   Python with OpenSSL 3.5 for ML-KEM and Argon2id and libcrypto for AES,
   self-checked against RFC 7748 and RFC 5869 and reporting its own refusals. It
   opened both suites and all six envelopes. What it does and does not prove is
@@ -1353,7 +1359,7 @@ BWK5; migration reports every success and every failure; no silent fallback.
   the =BWK5-HYB= token is recorded as an envelope, because its KEM draws its
   own randomness. Released in 2.1.0.
 
-Acceptance: two independent implementations agree on the vectors; the docs
+Acceptance: the three implementations agree on the vectors; the docs
 build; the suite is green; the review is signed off. The release is tagged
 =v2.0.0=; the external review is the one open acceptance item.
 
@@ -1538,11 +1544,18 @@ can disagree with one without re-reading the whole document.
   writer. The external review is still outstanding.
 - 2026-12-11: Pinned the token datum and the sealed file over both suites in
   =resources/vectors/bwk5-tokens.json=, reproduced by its own suite and opened
-  by the independent reader. The payload sentence in this page is stated the
+  by the independent readers. The payload sentence in this page is stated the
   way the bytes are: the caller hands =Base64(write(datum))=, and the envelope
   garbles the text it was given. 2.1.0 releases it. The two items that need a
   third party remain: an implementation by another project, and the external
   review.
+- 2026-12-11: Added a Rust implementation of the open path under
+  =resources/interop/rust/=, written from the specification, sharing no code
+  with the library or with the Python reader, and opening both suites and the
+  token and sealed-file vectors. The README and every page that described "the
+  implementation" now say that the Guile Scheme code in =src/= is the canonical
+  one and that the two readers are independent checks, not a review. 2.3.0
+  releases it.
 - 2026-12-11: Added [[file:bwk5-guide.org][BWK5 in practice]], the practical guide
   this design page did not carry: suite choice, worked examples, sizes, key
   rotation, the refusal order and migration, with four diagrams. The seal,
