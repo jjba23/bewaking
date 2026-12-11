@@ -18,7 +18,7 @@
         (branch "trunk")
         ;; The collection this configuration is built against: guile-dokgen,
         ;; which `manifest.scm' names, is defined there and not in (gnu).
-        (commit "70e6935f3aeb6aeb0e9c5ee7672ff36466078af1")
+        (commit "475e182dfc82c3c3ecaaad809ce7c84d74cd9764")
         (introduction
          (make-channel-introduction
           "b0ac3f05075d7959860fc9e1db5871acddea3986"
