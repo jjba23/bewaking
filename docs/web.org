@@ -284,7 +284,7 @@ with *no keys at all*, so the result is safe to log:
 
 #+begin_src scheme
 (envelope-metadata #:sealed token)
-;; => ((version . "BWK3") (key-id . "2026a") (created-at . 1791709670)
+;; => ((version . "BWK5") (key-id . "2026a") (created-at . 1791709670)
 ;;     (expires-at . 1792314470)) ; #f when no #:ttl-seconds was recorded
 
 (envelope-expired? #:sealed token) ; => #f

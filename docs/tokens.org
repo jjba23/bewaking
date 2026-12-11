@@ -26,20 +26,23 @@ For flexibility and using the power of Lisp, a user's token payload is accepted 
                    manage-profile))))
 #+end_src
 
-The data that will actually be encrypted looks like this (and this is also the data you get from decrypting a token):
+The data that will actually be encrypted looks like this (and this is also the data you get from decrypting a token): one flat association list, in this
+order, with no wrapper around the token fields or the owner fields.
 
 #+begin_src scheme
-'((token-data
-   (token-type . "bewaking-token")
-   (token-id . "123e4567-e89b-12d3-a456-426655440000")
-   (token-created-at . 1672531200)
-   (token-expires-at . 1672534800))
-  (owner-data
-   (owner-id . "144959d3-7a8e-455e-b608-31e35145a2fa")
-   (owner-email . "joe@example.com")
-   (owner-name . "Joe")
-   (owner-permissions (read-only access-files manage-profile))))
+'((token-type . bewaking-token)
+  (token-id . "123e4567-e89b-12d3-a456-426655440000")
+  (token-created-at . 1672531200)
+  (token-expires-at . 1672534800)
+  (owner-id . "144959d3-7a8e-455e-b608-31e35145a2fa")
+  (owner-email . "joe@example.com")
+  (owner-name . "Joe")
+  (owner-permissions read-only access-files manage-profile))
 #+end_src
+
+The order is part of the format: the datum is serialized with ~write~, so the
+same fields in another order are other bytes. [[file:wire.org::#the-bwk5-token-payload][The
+BWK5 token payload]] states the contract, and =bwk5-tokens.json= pins it.
 
 * Double Encryption and Obfuscation
 :PROPERTIES:
@@ -48,26 +51,27 @@ The data that will actually be encrypted looks like this (and this is also the d
 
 The code employs a multi-layered approach to secure the token:
 
-1. *First Encryption (Payload Encryption):*
+1. *Encoding and first garbling:*
     - The s-expression *payload* (the actual information inside the token, in the form of Lisp (Guile Scheme) code) is first converted into a string and then *Base64-encoded*. Base64 is a way to represent binary data as text, making it safe for transmission over text-based systems.
-    - This Base64-encoded string is then encrypted using *AES-256* (a strong encryption standard) with an ~encryption-key~. This is the first layer of real cryptographic protection, making the payload unreadable without the correct key. The encryption runs in-process through libgcrypt, in the exact format the ~openssl~ command line produces. The output of this step is also Base64-encoded.
+    - That text is passed through the first garble (`string-garble`). This function isn't encryption; it's a simple **obfuscation** technique. It takes the string, splits it in half, reverses each half, and then recombines them (second half reversed, then first half reversed). This makes the string look scrambled and harder to read at a glance, but it's not cryptographically secure and can be easily reversed by `string-ungarble`. It adds a minor layer of confusion, not security.
 
-2.  *Obfuscation (Garbling):*
-     - The result from the first encryption (which is already Base64-encoded and encrypted) is then passed through a function called `string-garble`. This function isn't encryption; it's a simple **obfuscation** technique. It takes the string, splits it in half, reverses each half, and then recombines them (second half reversed, then first half reversed). This makes the string look scrambled and harder to read at a glance, but it's not cryptographically secure and can be easily reversed by `string-ungarble`. It adds a minor layer of confusion, not security.
+2. *First Encryption (Payload Encryption):*
+    - The garbled text is encrypted using *AES-256-CBC* (a strong encryption standard) with a key derived from the ~encryption-key~. This is the first layer of real cryptographic protection, making the payload unreadable without the correct key. The encryption runs in-process through libgcrypt, in the exact format the ~openssl~ command line produces.
+    - The result is the inner seal: the magic `BWK5i`, an inner version byte, the IV and the ciphertext. It is Base64-encoded and then garbled a second time by `string-garble-2`, so the next layer receives text, never binary.
 
 3.  *Second Encryption (Signing/Outer Encryption):*
-    - *The *garbled* (obfuscated) string from the previous step is then encrypted *again* using *AES-256* with a *different* key, called the ~signing-key~. This creates the final, external layer of encryption for the token. This layer essentially "signs" and seals the entire encrypted and garbled inner content, further protecting it and making it harder to tamper with.
+    - *The *garbled* inner text from the previous step is then encrypted *again* using *AES-256-GCM* with a *different* key, derived from the ~signing-key~ (BWK5-SYM) or from the hybrid key schedule (BWK5-HYB). This creates the final, external layer of encryption for the token. Its tag seals the entire encrypted and garbled inner content together with the header, so the data cannot be tampered with.
 
-4. *Base64url encoding*:
-   - The body (the suite byte, the KDF prefix, the ciphertext and the tag) is
-     garbled once more and encoded as unpadded Base64url, which is two thirds
-     of the Base16 size and needs no escaping in a URL, a JSON string or a
-     cookie.
+4. *Base64url encoding and a third garble*:
+   - The body (the suite byte, the KDF prefix, the salt, the nonce, the
+     ciphertext and the tag) is garbled a third time by `string-garble-3` and
+     encoded as unpadded Base64url, which is two thirds of the Base16 size and
+     needs no escaping in a URL, a JSON string or a cookie.
 
 When decrypting, the process is reversed: the body is un-garbled and
 Base64url-decoded, then decrypted with the key derived from the ~signing-key~,
-then un-garbled and decrypted with the ~encryption-key~, and finally
-Base64-decoded to reveal the original payload.
+then un-garbled a second time and decrypted with the ~encryption-key~, then
+un-garbled a third time and Base64-decoded to reveal the original payload.
 
 BWK5 has three garbling stages: the payload, the inner Base64 seal and the final
 Base64url body are each permuted by a different reversible transform. BWK3 had
@@ -115,8 +119,8 @@ catch errors, print a message, and return =#f=.
 
 | Function                  | Arguments                                                                                                                                        | Returns                                     |
 |---------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------+---------------------------------------------|
-| ~generate-token~          | =#:encryption-key=, =#:signing-key=, =#:get-owner-details=, =#:token-validity-seconds=, =#:key-id=, =#:keyring=, =#:ttl-seconds=, =#:expires-at=, =#:now=, =#:token-id=, =#:random-source= | token string, or =#f= on failure   |
-| ~decrypt-token~           | =#:token=, =#:encryption-key=, =#:signing-key=, =#:keyring=, =#:enforce-expiry?=, =#:max-age-seconds=                                            | payload alist, or =#f= on failure           |
+| ~generate-token~          | =#:encryption-key=, =#:signing-key=, =#:get-owner-details=, =#:token-validity-seconds=, =#:key-id=, =#:keyring=, =#:kdf=, =#:ttl-seconds=, =#:expires-at=, =#:now=, =#:token-id=, =#:random-source=, =#:recipient-public-key= | token string, or =#f= on failure   |
+| ~decrypt-token~           | =#:token=, =#:encryption-key=, =#:signing-key=, =#:keyring=, =#:enforce-expiry?=, =#:max-age-seconds=, =#:now=, =#:seal-format=, =#:max-kdf-memory-kib=, =#:max-kdf-iterations=, =#:recipient-public-key=, =#:recipient-secret-key= | payload alist, or =#f= on failure           |
 | ~unsafe-generate-token~   | same as ~generate-token~                                                                                                                         | token string (raises on failure)            |
 | ~unsafe-decrypt-token~    | same as ~decrypt-token~                                                                                                                          | payload alist (raises on failure)           |
 | ~token-payload-valid?~    | =payload=                                                                                                                                        | =#t= when every required field is present   |
@@ -125,8 +129,12 @@ catch errors, print a message, and return =#f=.
 | ~token-valid?~            | =#:token=                                                                                                                                        | =#t= when well-formed *and* unexpired       |
 
 There is no MAC key in this API. The envelope's integrity is the cipher tag
-inside its body, so sealing and opening both need exactly two keys: an
-=encryption-key= and a =signing-key=.
+inside its body, so a BWK5-SYM seal and open need exactly two keys: an
+=encryption-key= and a =signing-key=. Replace them with
+=#:recipient-public-key= to seal a =BWK5-HYB= token, and with
+=#:recipient-public-key= plus =#:recipient-secret-key= to open one. Giving both
+kinds of key is an error, not a preference. [[file:bwk5-guide.org][BWK5 in practice]]
+walks through both.
 
 *** Checking a token's lifetime
 :PROPERTIES:

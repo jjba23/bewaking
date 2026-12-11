@@ -25,8 +25,9 @@ you and was not edited on the way.
    and when it should be thrown away. The second lock seals the label together
    with the box, so editing the label, say to "keep this forever" instead of
    "throw this away tomorrow", means the lock does not open at all.
-4. *The whole parcel is written in a plain alphabet* (hexadecimal), so it can
-   travel through email, URLs and cookies without breaking.
+4. *The whole parcel is written in a plain alphabet* (unpadded Base64url), so it
+   can travel through email, URLs and cookies without breaking, and it takes two
+   thirds of the space that hexadecimal would.
 
 Five things follow from that:
 

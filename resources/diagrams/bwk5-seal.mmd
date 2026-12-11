@@ -1,0 +1,39 @@
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "\"DejaVu Sans Mono\", ui-monospace, SFMono-Regular, Menlo, monospace", "fontSize": "17px", "lineColor": "#39ff88", "edgeLabelBackground": "#0a1114", "primaryColor": "#0d1418", "primaryTextColor": "#d6ffe9", "primaryBorderColor": "#1f6f5c", "clusterBkg": "#0a1216", "clusterBorder": "#1f6f5c"}, "flowchart": {"curve": "linear", "nodeSpacing": 32, "rankSpacing": 58, "padding": 16}}}%%
+flowchart TB
+  pk["recipient public key<br/>ML-KEM 1184 B ‖ X25519 32 B"]
+  mlkem["ML-KEM-768<br/>encapsulate"]
+  x25519["X25519<br/>fresh ephemeral"]
+  ss["shared secret<br/>ss_mlkem ‖ ss_x25519 = 64 B"]
+  salt["salt = SHA-256(label ‖ KEM material)"]
+  extract["HKDF-Extract"]
+  expand["HKDF-Expand<br/>keys label ‖ transcript"]
+  cexpand["HKDF-Expand<br/>commit label ‖ transcript"]
+  keys["k_inner 32 · iv_inner 16 · k_outer 32"]
+  kcom["k_commit 32"]
+  commitment["HMAC-SHA256<br/>commitment 16 B"]
+  transcript["transcript<br/>header · suite · flags · fingerprint<br/>ML-KEM ciphertext · X25519 public"]
+
+  pk --> mlkem
+  pk --> x25519
+  mlkem -->|"32 B"| ss
+  x25519 -->|"32 B"| ss
+  ss --> extract
+  salt --> extract
+  extract -->|"prk"| expand
+  extract -->|"prk"| cexpand
+  expand --> keys
+  cexpand --> kcom
+  kcom --> commitment
+  transcript -.-> expand
+  transcript -.-> cexpand
+  transcript -.-> commitment
+
+  classDef io fill:#0d1418,stroke:#8b949e,color:#c9d1d9,stroke-width:1.2px
+  classDef step fill:#0b1a14,stroke:#39ff88,color:#affcd4,stroke-width:1.6px
+  classDef head fill:#06171c,stroke:#22d3ee,color:#a8f1ff,stroke-width:1.4px
+  classDef out fill:#0f1b10,stroke:#39ff88,color:#39ff88,stroke-width:2.2px
+
+  class pk,ss io
+  class mlkem,x25519,extract,expand,cexpand step
+  class salt,transcript,kcom head
+  class keys,commitment out

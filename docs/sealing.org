@@ -12,8 +12,8 @@
 :END:
 
 You are not limited to authorization tokens. Any Scheme datum that ~write~ can
-serialize can be sealed with the exact same double-encryption, garbling and
-base16 pipeline, and reopened later:
+serialize can be sealed with the same two encryption layers and the same
+garbling, and reopened later:
 
 #+begin_src scheme
 (use-modules (bewaking bewaking))
@@ -170,8 +170,17 @@ The four header fields above are passed to the cipher as *associated data*, so
 the one authentication tag covers the ciphertext *and* the metadata:
 
 #+begin_src text
-body = kdf-id(1) | salt(16) | nonce(12) | ciphertext | tag(16)     (Base16)
+body = suite(1) | kdf-id(1) | [parameters(12)] | salt(16) | nonce(12)
+       | ciphertext | tag(16)                                      (Base64url)
 #+end_src
+
+=suite= is =0x01= for =BWK5-SYM=, the two-key envelope described here, or
+=0x02= for =BWK5-HYB=, the same pipeline sealed to a recipient key pair. The
+associated data covers the whole header and the body prefix up to the nonce, so
+the tag authenticates the suite byte and the KDF parameters as well. The raw
+body is then garbled once more and written unpadded Base64url; BWK3 used
+Base16, which took two characters for every byte. [[file:bwk5-guide.org][BWK5 in
+practice]] shows both suites end to end.
 
 Only the two keys are needed; there is no MAC key to provision or rotate. Two
 properties follow from binding the header to the cipher:

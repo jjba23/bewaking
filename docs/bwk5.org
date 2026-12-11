@@ -39,6 +39,10 @@ The =BWK5-HYB= and =BWK5-SYM= bytes are normative in
 pinned by its own vector file and opened by the
 [[file:../resources/interop/README.org][independent implementation]].
 
+This page is the design: what was chosen, what was rejected and why. For the
+practical side -- which suite to pick, worked examples, sizes, key rotation,
+failures and migration -- read [[file:bwk5-guide.org][BWK5 in practice]].
+
 *What a review already changed.* An adversarial pass over the implementation,
 run before 1.3.0 was cut, found four things that are now fixed and pinned by
 tests: a malformed key file quoted the offending line, which could print a key
@@ -89,6 +93,15 @@ which is two thirds of the hexadecimal size BWK3 uses. The existing
 =string-garble= is the first stage; two more stages are defined in
 [[#layered-garbling][Layered garbling]]. All three stay obfuscation, not
 cryptography.
+
+#+attr_html: :width 640 :alt The BWK5-HYB key schedule: two KEM shares, HKDF and the commitment
+[[file:../resources/diagrams/bwk5-seal.svg]]
+
+The key schedule in one picture: two independent shared secrets are
+concatenated and never used as keys, HKDF expands them into the three keys the
+ciphers need and into the commitment key, and the transcript -- header included
+-- is bound into every output. [[file:bwk5-guide.org][BWK5 in practice]] walks
+through the same flow with the field sizes beside it.
 
 
 * Why this is built the way it is
@@ -1226,7 +1239,7 @@ pipeline changes until Phase 4 decides the migration.
   non-canonical spelling.
 - [X] Encode the body and decode it as Base64url in place of Base16, and pin a
   size test: a BWK5-HYB envelope with an empty payload is 1700 characters or
-  fewer (it measures about 1685, and the test also fails if it ever drops below
+  fewer (it measures 1684, and the test also fails if it ever drops below
   1600, which is what a regression to Base16 would look like).
 - [X] Test that a missing, doubled or wrong garble stage is refused.
 - [X] Implement seal and open with a recipient key pair.
@@ -1530,3 +1543,10 @@ can disagree with one without re-reading the whole document.
   garbles the text it was given. 2.1.0 releases it. The two items that need a
   third party remain: an implementation by another project, and the external
   review.
+- 2026-12-11: Added [[file:bwk5-guide.org][BWK5 in practice]], the practical guide
+  this design page did not carry: suite choice, worked examples, sizes, key
+  rotation, the refusal order and migration, with four diagrams. The seal,
+  open and migration diagrams are rendered from
+  =resources/diagrams/*.mmd=, and the README's pipeline diagram was redrawn for
+  BWK5; all four have sources under =resources/diagrams/=. 2.2.0 releases the
+documentation.

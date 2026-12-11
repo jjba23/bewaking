@@ -214,7 +214,9 @@ A 1.x deployment reads its old data with =open-legacy-envelope= or
 =--format bwk3=, and rewrites it with =reseal-envelope= or =bewaking migrate=.
 The 1.x line keeps receiving BWK3 security fixes. The full design, the size
 budget, the measurements and the phased implementation plan are in
-[[file:docs/bwk5.org][BWK5: post-quantum envelopes]].
+[[file:docs/bwk5.org][BWK5: post-quantum envelopes]]; the practical walkthrough, with
+worked examples and diagrams, is in [[file:docs/bwk5-guide.org][BWK5 in
+practice]].
 
 * Documentation
 :PROPERTIES:
@@ -231,6 +233,7 @@ others where a topic continues:
 | [[file:docs/sealing.org][Sealed envelopes and key rotation]] | The BWK5 format, the on-disk sealed file, authenticated metadata, reproducible sealing, rotation and the legacy path. |
 | [[file:docs/wire.org][Wire format specification]] | The normative bytes of both suites, the legacy path, and the vectors that pin them. |
 | [[file:docs/bwk5.org][BWK5: post-quantum envelopes]] | The symmetric and hybrid envelopes: key schedule, wire layout, size budget, measurements and what they do and do not protect. |
+| [[file:docs/bwk5-guide.org][BWK5 in practice]] | Choosing a suite, the seal and open paths as diagrams, worked examples for both suites, sizes, key rotation, failures, migration and the limits, in one page. |
 | [[file:docs/cli.org][Command-line interface]] | Key generation, token, object and migration commands, key sources and exit codes. |
 | [[file:docs/primitives.org][Cryptographic primitives]] | Base16/Base64, HMAC, PBKDF2, Argon2id, AES-GCM, ML-KEM-768, X25519, HKDF-SHA256 and OpenSSL interoperability. |
 | [[file:docs/passwords.org][Passwords]] | Strength scoring and generation, plus Argon2id PHC storage and verification. |
@@ -248,13 +251,18 @@ encryption key, the payload that comes out is garbled, and the garbled text is
 sealed again under a key derived from the signing key. The outer layer's cipher
 tag authenticates the header -- version, key id and the two timestamps -- as
 associated data, so a header that was altered is a body that does not open.
+With a recipient public key the same two layers run, and both keys come from
+the hybrid secret instead of from shared keys.
 
-#+attr_html: :width 960 :alt The two sealing layers of a bewaking envelope
+#+attr_html: :width 960 :alt The BWK5 sealing layers: two ciphers, three garbles, and a header covered by the tag
 [[file:resources/diagrams/envelope.svg]]
 
 The source of the diagram is [[file:resources/diagrams/envelope.mmd][resources/diagrams/envelope.mmd]];
 ~maak diagrams~ renders every source under ~resources/diagrams~ to the SVG
-beside it, on the dark canvas the sources are styled for.
+beside it, on the dark canvas the sources are styled for. The key schedule, the
+open path and the BWK3 migration have their own sources and rendered images
+there, and [[file:docs/bwk5-guide.org][BWK5 in practice]] puts each of them next to the
+text that explains it.
 
 The suite runs with ~maak test~; the full coverage list and the documentation
 build live in [[file:docs/development.org::#testing][Testing]] and

@@ -277,8 +277,10 @@ itself.
 ~ml-kem-768-encapsulate~ takes the 32-byte FIPS 203 randomness =m= as
 =#:random= for a known-answer test. ~x25519-encapsulate~ draws its ephemeral
 scalar itself; the RFC 7748 vector is checked through ~x25519-decapsulate~.
-Garbling and the BWK5 envelope are later phases; this namespace is the
-primitive layer.
+The garbling stages and both BWK5 suites are built from these primitives and
+ship in the same library; this namespace is the layer underneath them. The
+envelope itself is in [[file:bwk5.org][BWK5: hybrid post-quantum envelopes]], and the
+practical walkthrough is [[file:bwk5-guide.org][BWK5 in practice]].
 
 The known-answer tests are in
 [[file:../resources/vectors/bwk5-primitives.json][resources/vectors/bwk5-primitives.json]]:

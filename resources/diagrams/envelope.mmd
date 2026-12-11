@@ -1,21 +1,30 @@
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "\"DejaVu Sans Mono\", ui-monospace, SFMono-Regular, Menlo, monospace", "fontSize": "17px", "lineColor": "#39ff88", "edgeLabelBackground": "#0a1114", "primaryColor": "#0d1418", "primaryTextColor": "#d6ffe9", "primaryBorderColor": "#1f6f5c", "clusterBkg": "#0a1216", "clusterBorder": "#1f6f5c"}, "flowchart": {"curve": "linear", "nodeSpacing": 30, "rankSpacing": 58, "padding": 16}}}%%
 flowchart LR
   plaintext["$ plaintext"]
-  k1["encryption<br/>key"]
-  cbc["AES-256-CBC"]
-  garble["string-garble()"]
-  k2["signing<br/>key"]
-  gcm["AES-256-GCM"]
-  header["header<br/>version · key-id · stamps"]
-  env["BWK3 envelope<br/>header.body"]
 
-  plaintext -->|"seal"| cbc
-  k1 -.->|"PBKDF2 / Argon2id"| cbc
-  cbc -->|"base64"| garble
-  garble -->|"authenticate"| gcm
-  k2 -.->|"derive"| gcm
+  g1["g1 garble"]
+  cbc["AES-256-CBC<br/>k_inner"]
+  inner["BWK5i inner seal"]
+  g2["base64 + g2"]
+  gcm["AES-256-GCM<br/>k_outer"]
+  body["raw body"]
+  g3["base64url + g3"]
+  env["BWK5 envelope<br/>header.body"]
+
+  header["header<br/>version · key-id · stamps"]
+  keys["keys<br/>suite picks them"]
+
+  plaintext -->|"seal"| g1
+  g1 --> cbc
+  cbc --> inner
+  inner -->|"round trip"| g2
+  g2 --> gcm
+  keys -.->|"derive"| cbc
+  keys -.->|"derive"| gcm
   header -.->|"AAD"| gcm
-  gcm -->|"base16"| env
+  gcm --> body
+  body --> g3
+  g3 --> env
   header -.->|"in clear"| env
 
   classDef io fill:#0d1418,stroke:#8b949e,color:#c9d1d9,stroke-width:1.2px
@@ -24,8 +33,8 @@ flowchart LR
   classDef head fill:#06171c,stroke:#22d3ee,color:#a8f1ff,stroke-width:1.4px
   classDef out fill:#0f1b10,stroke:#39ff88,color:#39ff88,stroke-width:2.2px
 
-  class plaintext io
-  class k1,k2,cbc,gcm seal
-  class garble garb
+  class plaintext,inner io
+  class cbc,gcm,keys seal
+  class g1,g2,g3,body garb
   class header head
   class env out

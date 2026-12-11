@@ -1,0 +1,636 @@
+#+title: BWK5 in practice
+#+author: Josep Bigorra
+#+email: jjbigorra@gmail.com
+#+options: toc:nil
+#+language: en
+
+[[file:index.org][Documentation index]] | [[file:wire.org][Wire format]] | [[file:bwk5.org][Design]]
+
+This page is the practical half of BWK5: which suite to pick, what the bytes
+look like at each step, how to seal and open from Scheme and from the shell,
+what an envelope costs, how to keep and rotate the keys, and what to do when an
+envelope will not open. The reasoning behind the design is in
+[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]]; the normative
+bytes are in [[file:wire.org][the wire format specification]]. When this page
+and those two disagree, they win.
+
+#+attr_html: :width 960 :alt The BWK5 pipeline: two ciphers, three garbles and a header covered by the tag
+[[file:../resources/diagrams/envelope.svg]]
+
+One pass through the pipeline: the plaintext is garbled and encrypted under
+=k_inner=, the inner seal is encoded and garbled again, and the result is
+encrypted under =k_outer= with the header as associated data. The body is then
+encoded as unpadded Base64url and garbled once more. The suite decides where
+=k_inner= and =k_outer= come from, not what the layers are.
+
+* The two suites
+:PROPERTIES:
+:CUSTOM_ID: the-two-suites
+:END:
+
+BWK5 is one envelope version with two suites. The suite is a byte inside the
+authenticated body, not a field an attacker can edit or steer.
+
+| | *BWK5-SYM* (suite =0x01=) | *BWK5-HYB* (suite =0x02=) |
+|---+---------------------------+---------------------------|
+| Who can seal | anyone holding the two shared keys | anyone holding the recipient *public* key |
+| Who can open | anyone holding the two shared keys | only the recipient, with the private pair |
+| Confidentiality step | two AES-256 keys and a KDF | X25519 + ML-KEM-768, mixed with HKDF-SHA256 |
+| Envelope overhead | about 160 to 200 characters | about 1.7 KB, mostly ML-KEM ciphertext |
+| Typical carrier | cookies, headers, URLs | sealed files, objects, server-side state |
+| Post-quantum | symmetric layer only; the key exchange is outside bewaking | key exchange included |
+
+The rule that matters: *the suite decides the keys*. Sealing with two symmetric
+keys always writes =0x01=; sealing with a recipient public key always writes
+=0x02=. Opening reads the suite and requires that suite's keys. There is no
+fallback, no "try the other one", and no upgrade path hidden in a retry.
+
+* What a BWK5-HYB envelope is made of
+:PROPERTIES:
+:CUSTOM_ID: what-a-bwk5-hyb-envelope-is-made-of
+:END:
+
+Three layers of encryption, three reversible permutations, and a readable
+header. The outer tag is the security boundary; the inner CBC layer and the
+permutations are defence in depth and obfuscation.
+
+#+begin_src text
+  plaintext                       "a secret"
+      |
+      |  g1  reverse both halves of the character string
+      v
+  garbled text
+      |
+      |  AES-256-CBC with k_inner, and iv_inner from the key schedule
+      v
+  inner seal                      "BWK5i" | 01 | iv(16) | CBC ciphertext
+      |
+      |  standard Base64, then g2 (a three-part permutation)
+      v
+  inner text                      ASCII
+      |
+      |  AES-256-GCM with k_outer, a fresh nonce(12), and
+      |  associated data = header | suite | flags | fingerprint | KEM | commitment | nonce
+      v
+  raw body                        suite(1) flags(1) fingerprint(16)
+                                  mlkem_ct(1088) x25519_pk(32)
+                                  commitment(16) nonce(12) ciphertext(n) tag(16)
+      |
+      |  unpadded Base64url, then g3 (a four-part permutation)
+      v
+  BWK5.<key-id>.<created-at>.<expires-at>.<body>
+#+end_src
+
+Every length is fixed except the ciphertext, so a reader knows where each field
+starts before it touches a key. The header is not encrypted and not garbled: it
+carries the rotation metadata an operator needs, and the tag covers it, so it
+cannot be edited without the envelope failing.
+
+** Where the hybrid secret comes from
+:PROPERTIES:
+:CUSTOM_ID: where-the-hybrid-secret-comes-from
+:END:
+
+#+begin_src text
+ recipient public key
+   ML-KEM-768 half (1184 B) --encapsulate--> ss_mlkem (32 B) --+
+   X25519 half (32 B)        --ephemeral ECDH-> ss_x25519 (32 B) -+
+                                                                 |
+ header (4 fields, ASCII) --+                                    v
+                            +--> transcript --> HKDF-SHA256 --> k_inner (32)
+ recipient fingerprint -----+         |                          iv_inner (16)
+ suite, flags -------------+          |                          k_outer (32)
+ ML-KEM ciphertext --------+          |                          k_commit -> commitment (16)
+ X25519 ephemeral ---------+
+#+end_src
+
+The transcript is =header || suite || flags || fingerprint || mlkem_ciphertext
+|| x25519_ephemeral_public=. Move a body under another header, another key id,
+another expiry or another recipient and every derived value changes, so the tag
+and the commitment both fail. The salt covers the KEM material only, so the
+derivation never depends on data the reader has not authenticated yet.
+
+The shared secret is =ss_mlkem || ss_x25519= and it is *never used as a key*: it
+is HKDF's input keying material, and only HKDF's output keys the ciphers. That
+is the rule that makes the hybrid hold.
+
+* Choosing a suite
+:PROPERTIES:
+:CUSTOM_ID: choosing-a-suite
+:END:
+
+#+begin_src text
+Do you already share a secret with the receiver?
+  |
+  +-- yes --> BWK5-SYM  (cookies, headers, small tokens)
+  |
+  +-- no, but you have their public key?
+        |
+        +-- envelope must stay under ~2 KB? --> BWK5-SYM is not an option;
+        |                                       store the envelope server-side
+        |                                       and put a handle in the cookie
+        |
+        +-- otherwise --> BWK5-HYB  (files, objects, server state)
+
+Do you need to prove *who* sealed it?
+  |
+  +-- yes --> neither suite does that. Add a signature or an
+              authenticated channel; see "Limits" below.
+#+end_src
+
+Practical rules:
+
+- *BWK5-SYM* for anything that must be small. A token with a small payload is
+  under a kilobyte, so it fits a cookie with room to spare.
+- *BWK5-HYB* when the sender must not hold a secret that can open other data.
+  The sender gets the public key only.
+- *One envelope, one suite.* A deployment can move to BWK5-HYB per call and keep
+  BWK5-SYM for the rest, but a single envelope never mixes them.
+- *A payload above about 960 bytes does not belong in a hybrid cookie.* See
+  [[#sizes-in-practice][Sizes in practice]].
+
+* Seal and open from Scheme
+:PROPERTIES:
+:CUSTOM_ID: seal-and-open-from-scheme
+:END:
+
+** BWK5-SYM: two shared keys
+:PROPERTIES:
+:CUSTOM_ID: bwk5-sym-two-shared-keys
+:END:
+
+#+begin_src scheme
+(use-modules (bewaking bewaking))
+
+(define k1 "the encryption key, 32 random bytes in hex")
+(define k2 "the signing key, a different 32 random bytes")
+
+(define sealed (seal-envelope #:plaintext "a secret"
+                              #:encryption-key k1
+                              #:signing-key k2
+                              #:key-id "2026a"
+                              #:ttl-seconds (* 24 3600)))
+
+(open-envelope #:sealed sealed #:encryption-key k1 #:signing-key k2)
+;; => "a secret"
+#+end_src
+
+=seal-envelope= writes =BWK5= and chooses the suite from the arguments. With
+=#:recipient-public-key= and no symmetric keys it writes a hybrid envelope
+instead. Giving both kinds of key is an error, not a preference.
+
+** BWK5-HYB: a recipient key pair
+:PROPERTIES:
+:CUSTOM_ID: bwk5-hyb-a-recipient-key-pair
+:END:
+
+#+begin_src scheme
+(use-modules (bewaking bewaking) (bewaking crypto))
+
+(define-values (public-key secret-key) (bwk5-hybrid-keypair))
+
+;; Sealing needs the public half only.
+(define sealed (seal-envelope #:plaintext "a secret"
+                              #:recipient-public-key public-key))
+
+;; Opening needs both halves: the fingerprint in the body is checked
+;; against the public half, which is not secret.
+(open-envelope #:sealed sealed
+               #:recipient-public-key public-key
+               #:recipient-secret-key secret-key)
+;; => "a secret"
+#+end_src
+
+=open-envelope= also accepts a keyring whose entry carries
+=public-key= and =secret-key=, so the envelope's own key id selects the pair.
+See [[#keeping-and-rotating-recipient-keys][Keeping and rotating recipient keys]].
+
+** Tokens and objects
+:PROPERTIES:
+:CUSTOM_ID: tokens-and-objects
+:END:
+
+A token's payload is =Base64(write(datum))=, and that text is what the envelope
+seals. Nothing about the payload changes between suites; only the envelope
+around it does.
+
+#+begin_src scheme
+(define get-owner-details
+  (lambda ()
+    `((id . "owner-1")
+      (email . "joe@example.com")
+      (name . "Joe")
+      (permissions read write))))
+
+;; A post-quantum token: sealed to a public key, opened with the pair.
+(define token (generate-token #:recipient-public-key public-key
+                              #:get-owner-details get-owner-details))
+
+(decrypt-token #:token token
+               #:recipient-public-key public-key
+               #:recipient-secret-key secret-key)
+;; => the payload alist
+
+;; An object, the same way.
+(define sealed-object (encrypt-object #:payload '((db-password . "hunter2"))
+                                      #:recipient-public-key public-key))
+(decrypt-object #:object sealed-object
+                #:recipient-public-key public-key
+                #:recipient-secret-key secret-key)
+#+end_src
+
+The datum's field order is normative in [[file:wire.org::#the-bwk5-token-payload][The
+BWK5 token payload]], and three token vectors plus one sealed-file vector pin it
+in [[file:../resources/vectors/bwk5-tokens.json][bwk5-tokens.json]].
+
+* Seal and open from the shell
+:PROPERTIES:
+:CUSTOM_ID: seal-and-open-from-the-shell
+:END:
+
+#+begin_src shell
+# A recipient pair: the secret file is 0600, the public file is 0644.
+./bin/bewaking keygen --pq --out ./recipient.key --public-out ./recipient.pub
+
+# Audit the key without printing the secret.
+./bin/bewaking key inspect --key ./recipient.key
+
+# Seal an object to the public half, then open it with the pair.
+SEALED=$(echo '((db-password . "hunter2"))' \
+  | ./bin/bewaking object encrypt --recipient-public-key-file ./recipient.pub)
+printf '%s' "$SEALED" \
+  | ./bin/bewaking object decrypt --recipient-key-file ./recipient.key
+
+# A token the same way.
+TOKEN=$(./bin/bewaking token generate --owner-id owner-1 \
+  --recipient-public-key-file ./recipient.pub)
+./bin/bewaking token decrypt --token "$TOKEN" --recipient-key-file ./recipient.key
+
+# A sealed file: two lines, a header and the envelope.
+./bin/bewaking object seal --input creds.scm --out creds.sealed \
+  --recipient-public-key-file ./recipient.pub
+./bin/bewaking object open --input creds.sealed --recipient-key-file ./recipient.key
+#+end_src
+
+The secret half never travels on a command line. Use =--recipient-key-file=, or
+the library's key pair, never a flag that puts a private key in the process
+list. See [[file:cli.org::#post-quantum-keys][Post-quantum keys]].
+
+* Sizes in practice
+:PROPERTIES:
+:CUSTOM_ID: sizes-in-practice
+:END:
+
+The envelope body is unpadded Base64url, so it uses four characters for every
+three bytes. Almost all of a hybrid envelope is one fixed field: the ML-KEM-768
+ciphertext, at 1088 bytes.
+
+| Part | Raw bytes | Base64url characters |
+|------+-----------+----------------------|
+| ML-KEM-768 ciphertext | 1088 | 1451 |
+| X25519 ephemeral public key | 32 | 43 |
+| Fingerprint | 16 | 22 |
+| Commitment | 16 | 22 |
+| Nonce | 12 | 16 |
+| Suite byte and flags | 2 | 3 |
+| GCM tag | 16 | 22 |
+| *Fixed hybrid overhead* | *1182* | *about 1580* |
+| Header (=BWK5.=, key id, two stamps) | 30 to 200 | the same |
+| Payload | 1.78 × D, plus about 30 | 2.37 × D, plus about 40 |
+
+=D= is the length of the datum as =write= prints it. The payload is
+Base64-encoded before it is sealed, so it grows by a third, and by a third
+again on the way out.
+
+Measured values from the published vectors, so you can check them:
+
+| Envelope | Length |
+|----------+--------|
+| BWK5-HYB, empty payload | 1684 characters |
+| BWK5-HYB token, small payload | 2290 characters |
+| BWK5-SYM token, small payload, PBKDF2 | 744 characters |
+| BWK5-SYM envelope, empty payload | 153 characters |
+
+The hybrid file in [[file:../resources/vectors/bwk5-hyb-vectors.json][bwk5-hyb-vectors.json]]
+counts characters, and its test fails if the size moves outside the published
+budget.
+
+** What fits a cookie
+:PROPERTIES:
+:CUSTOM_ID: what-fits-a-cookie
+:END:
+
+A browser cookie is limited to about 4096 bytes for the name, the value and the
+attributes together, and a typical =Set-Cookie= header adds about 0.1 KB.
+
+- BWK5-SYM: comfortable. A small token is well under a kilobyte.
+- BWK5-HYB: fits a datum of about 960 bytes, which is 1280 Base64 characters.
+  A full kilobyte already spills past the limit, so store the envelope
+  server-side and put a random handle in the cookie.
+- A payload that needs compression is the wrong shape for a cookie. The body is
+  ciphertext, so compression cannot help it: zlib turns 1088 random bytes into
+  1099. See [[file:bwk5.org::#body-encoding][Body encoding]].
+
+* Keeping and rotating recipient keys
+:PROPERTIES:
+:CUSTOM_ID: keeping-and-rotating-recipient-keys
+:END:
+
+A recipient key pair is two byte strings. The public half is meant to be
+published. The secret half is the key.
+
+#+begin_src text
+bewaking-bwk5-key 1
+key-id pq-9f2c1a7b4e0d3c58
+public <2432 lowercase hex characters>
+secret <4864 lowercase hex characters>
+#+end_src
+
+- Write the secret file with mode =0600=. =keygen --pq= does that for you.
+- A public-only file uses =bewaking-bwk5-public 1= and carries no =secret= line.
+- =key inspect= prints the key id, the fingerprint, the sizes and whether the
+  ML-KEM half inside the secret matches the public half. It never prints the
+  secret bytes.
+- The key id is a label, not a trust anchor. The fingerprint inside the
+  authenticated body is what binds an envelope to a key.
+- Do not reuse the pair with TLS, HPKE or another protocol. It is a bewaking
+  key.
+
+** Rotation
+:PROPERTIES:
+:CUSTOM_ID: rotation
+:END:
+
+Key ids make rotation a data change, not a code change. Seal new data with the
+new key and keep the old entry in the keyring while old data must still open.
+
+#+begin_src scheme
+(define keyring
+  `(("pq-2026a" (public-key . ,new-public)
+                (secret-key . ,new-secret)
+                (not-before . 1790000000))
+    ("pq-2025b" (public-key . ,old-public)
+                (secret-key . ,old-secret)
+                (not-after . 1810000000))))
+
+;; The envelope names its own key id; the keyring supplies the pair.
+(decrypt-object #:object sealed #:keyring keyring)
+#+end_src
+
+- =not-before= and =not-after= bound when a key may be used. A retired entry
+  stops opening its data at once, and the refusal is the same unspecific one.
+- Rotation has no re-encryption step. Old envelopes open with the old pair
+  until you retire it.
+- There is no recovery if the secret half is lost. Anyone who did not back it up
+  cannot open the envelopes sealed to it, and no one else can either.
+
+* When an envelope will not open
+:PROPERTIES:
+:CUSTOM_ID: when-an-envelope-will-not-open
+:END:
+
+#+attr_html: :width 960 :alt The BWK5 open path and where it refuses
+[[file:../resources/diagrams/bwk5-open.svg]]
+
+Every check runs in this order, and the first one that fails decides the answer.
+A structural failure is named because it says nothing about a key; every
+cryptographic failure gives the same sentence.
+
+#+begin_src text
+  BWK5 envelope
+      |
+      |  header well-formed?  version = BWK5?  canonical stamps?  Base64url?
+      +-- no --> structural refusal (says what is wrong, no key involved)
+      |
+      |  suite known?  flags zero?  body long enough?
+      +-- no --> structural refusal
+      |
+      |  keys of the right kind for this suite?
+      +-- no --> "this is a BWK5-HYB envelope; give the recipient key ..."
+      |
+      |  decapsulate, derive the keys and the expected commitment
+      +-- no --> one refusal
+      |
+      |  commitment matches?  fingerprint matches the public half?
+      +-- no --> one refusal
+      |
+      |  AES-256-GCM tag over header, prefix, commitment and nonce
+      +-- no --> one refusal
+      |
+      |  inner magic, inner version, padding, garble
+      +-- no --> one refusal
+      |
+      |  expiry
+      +-- past --> "the sealed data expired at ..."  (the one clear answer)
+      v
+  plaintext
+#+end_src
+
+The fingerprint is compared *after* decapsulation, together with the
+commitment, on purpose: a public half that does not match then costs the same
+work as a wrong secret key, which is what keeps the refusal uniform.
+
+One message covers every cryptographic failure. The two layers have their own
+wording:
+
+#+begin_src text
+BWK5-HYB: bewaking: the BWK5 envelope could not be opened: unknown or wrong key, or the data was altered.
+BWK5-SYM: bewaking: the sealed data could not be opened: unknown, retired or wrong key, or the data was altered.
+#+end_src
+
+Neither sentence names a key id, and neither says whether the key was wrong,
+retired, or the data was altered. This is deliberate. The key id and the
+timestamps are readable without a key, so anyone can craft a token and watch how
+it fails. If an unknown key id failed differently from a bad tag, the refusal
+would list which key ids a deployment configures. Structural damage to the
+envelope is refused separately, because that answer says nothing about a key.
+A key of the wrong *kind* is also named, because it is a caller mistake rather
+than a guess: handing symmetric keys to a hybrid envelope, or the reverse, says
+which suite the envelope is without touching the key material.
+
+Expiry is the one exception. It is only reached after the tag has proved the
+envelope genuine, and an operator needs to know that live data merely went
+stale. Log the header with =envelope-metadata= or =token inspect=, and log the
+refusal once, without the envelope body.
+
+* Moving data from BWK3
+:PROPERTIES:
+:CUSTOM_ID: moving-data-from-bwk3
+:END:
+
+#+attr_html: :width 900 :alt The BWK3 to BWK5 migration path
+[[file:../resources/diagrams/bwk5-migration.svg]]
+
+#+begin_src text
+  BWK3 envelope                     1.x data
+      |
+      |  open-legacy-envelope / --format bwk3   (explicit, never automatic)
+      v
+  plaintext
+      |
+      |  reseal-envelope, or bewaking migrate
+      v
+  BWK5-SYM envelope                 same two shared keys, current format
+      |
+      |  reseal with a recipient public key
+      v
+  BWK5-HYB envelope                 sender needs only the public key
+#+end_src
+
+#+begin_src shell
+# Read old data explicitly, and rewrite it in the current format.
+./bin/bewaking token decrypt --token "$OLD" --format bwk3 \
+  --encryption-key "$K1" --signing-key "$K2"
+
+./bin/bewaking migrate --input ./old-tokens.txt --out ./new-tokens.txt \
+  --encryption-key "$K1" --signing-key "$K2"
+
+# Or go straight to a recipient key.
+./bin/bewaking migrate --input ./old-tokens.txt --out ./new-tokens.txt \
+  --encryption-key "$K1" --signing-key "$K2" \
+  --recipient-public-key-file ./recipient.pub
+#+end_src
+
+The old creation time and expiry are carried over unless you replace them with
+=--ttl-seconds= or =--expires-at=, so a migration cannot make expired data live
+again. Every failed line is reported with its number, and the command exits 1.
+
+* Verify the vectors yourself
+:PROPERTIES:
+:CUSTOM_ID: verify-the-vectors-yourself
+:END:
+
+Two checks decide whether the format is what this page says.
+
+#+begin_src shell
+# 1. The library reproduces and opens every pinned vector.
+guile -L ./src -L ./test -c '((@ (veritas runner) run-tests))'
+
+# 2. A reader written from the specification opens the same bytes.
+python3 resources/interop/bwk5_open.py
+#+end_src
+
+The first prints a global total of files, suites, tests and assertions. The
+second prints one line per envelope, token and sealed file, and exits 0 only if
+every one opened to its recorded value. It needs Python 3 and OpenSSL 3.5, and
+it is test scaffolding: bewaking itself needs neither.
+
+What that proves: the document is followable, the bytes carry what they claim,
+and a change to the pipeline breaks a test before it ships. What it does not
+prove: that the design is right. Two implementations by the same project, both
+reading the same vectors, can agree and still be wrong together. That is what an
+external review is for.
+
+* Limits
+:PROPERTIES:
+:CUSTOM_ID: limits
+:END:
+
+Read this before choosing BWK5 for a threat model it does not serve.
+
+- *Not audited.* The design is specified, implemented twice and pinned by
+  vectors. It has not had an external cryptographic review.
+- *No sender authentication.* Anyone with the recipient public key can seal a
+  valid envelope. The recipient learns that the envelope is for them, and
+  nothing about who made it. A signature or an authenticated transport is a
+  separate layer.
+- *No forward secrecy against recipient key compromise.* A stolen recipient
+  secret key opens every envelope sealed to it, including old ones. This is a
+  sealed-storage design, not an interactive session.
+- *No protection for a weak key.* Argon2id makes guessing expensive. It does not
+  add entropy.
+- *No protection for a compromised endpoint.* Malware, a debugger, a core dump
+  or a log can read the keys while the process runs.
+- *The garbles are not encryption.* Three public, reversible permutations add no
+  key and no strength. The KEM and the AEAD are the security boundary.
+
+* Questions people ask
+:PROPERTIES:
+:CUSTOM_ID: questions-people-ask
+:END:
+
+** Why is the hybrid envelope so large?
+:PROPERTIES:
+:CUSTOM_ID: why-is-the-hybrid-envelope-so-large
+:END:
+
+Because ML-KEM-768 has a 1088-byte ciphertext. That is 92 percent of the
+1182-byte body overhead and 93 percent of the 1166-byte prefix. The only way to make it smaller is a
+different parameter set: ML-KEM-512 saves about 320 bytes and drops from NIST
+category 3 to category 1, which is a new suite and a different security
+decision, not an encoding tweak. Compression cannot help: the body is
+ciphertext.
+
+** Why Base64url and not hex?
+:PROPERTIES:
+:CUSTOM_ID: why-base64url-and-not-hex
+:END:
+
+Four characters carry three bytes, where hex spends two characters on every
+byte, so the same bytes take two thirds of the space. The alphabet
+=A-Z a-z 0-9 - _= needs no escaping in a URL, a JSON string or a cookie, and it
+contains no dot, so the five-field split stays unambiguous. The encoding is
+canonical: one byte string has exactly one spelling.
+
+** Why three garbling stages?
+:PROPERTIES:
+:CUSTOM_ID: why-three-garbling-stages
+:END:
+
+They are a continuation of the format's existing shape, not a security claim.
+One stage sits on the payload, one on the inner Base64 and one on the final
+body, so each layer carries one. They preserve length and are reversible by
+anyone who reads the source. They are obfuscation.
+
+** Do I need OpenSSL at run time?
+:PROPERTIES:
+:CUSTOM_ID: do-i-need-openssl
+:END:
+
+No. All cryptography runs inside the Guile process through libgcrypt. OpenSSL is
+used to generate and check test vectors, and by the independent reader.
+
+** What happens if two envelopes are sealed with the same bytes?
+:PROPERTIES:
+:CUSTOM_ID: what-happens-if-two-envelopes-are-sealed-with-the-same-bytes
+:END:
+
+They differ. Every hybrid seal draws a fresh X25519 key pair, fresh ML-KEM
+encapsulation randomness and a fresh nonce; every symmetric seal draws two salts
+and a nonce. The only way to get the same envelope twice is to supply the same
+randomness deliberately, which is what the vectors do and what production must
+never do.
+
+** Can two different keys open one envelope?
+:PROPERTIES:
+:CUSTOM_ID: can-two-different-keys-open-one-envelope
+:END:
+
+No. The 16-byte commitment is a MAC over the transcript under a key derived from
+the same hybrid secret, and it is checked before decryption. AES-GCM alone is
+not key-committing; the commitment is what makes the envelope commit to one
+recipient key.
+
+** Is a BWK5-SYM token post-quantum?
+:PROPERTIES:
+:CUSTOM_ID: is-a-bwk5-sym-token-post-quantum
+:END:
+
+Its symmetric layer is: AES-256 and SHA-256 lose only a square root of their
+margin to Grover, which leaves about 128 bits. What a quantum computer breaks is
+the exchange of the two keys, and that exchange happens outside bewaking. If you
+need the whole path to be post-quantum, seal to a recipient key with BWK5-HYB.
+
+* Where to read next
+:PROPERTIES:
+:CUSTOM_ID: where-to-read-next
+:END:
+
+| Page | What it has |
+|------+-------------|
+| [[file:wire.org][Wire format specification]] | every byte, every MUST, and the vector files |
+| [[file:bwk5.org][BWK5 design]] | why each decision was made, the measurements, and the alternatives rejected |
+| [[file:sealing.org][Sealed envelopes and key rotation]] | the API surface and key rotation in the token and object paths |
+| [[file:security.org][Security model]] | the threat model, keys, and what the source gives an attacker |
+| [[file:../resources/interop/README.org][Independent implementation]] | the Python reader and what its agreement proves |
+| [[file:../resources/vectors/README.org][Test vectors]] | the five vector files and how to regenerate them |

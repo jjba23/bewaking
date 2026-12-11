@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        2.1.0
+Version:        2.2.0
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,13 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Fri Dec 11 2026 Josep Bigorra <jjbigorra@gmail.com> - 2.2.0
+- Adds BWK5 in practice, a new guide with suite choice, worked examples for both
+  suites, sizes, key rotation, the refusal order, migration and the limits.
+- Adds four diagrams with their mermaid sources: the BWK5 pipeline, the hybrid
+  key schedule, the open path and the BWK3 to BWK5 migration.
+- Corrects the token payload example, the BWK5-SYM body layout, the hexadecimal
+  claims left from BWK3, and stale version strings. No envelope byte changed.
 * Fri Dec 11 2026 Josep Bigorra <jjbigorra@gmail.com> - 2.1.0
 - Pins the BWK5 token datum and the sealed file over both suites, in
   bwk5-tokens.json, reproduced by its own suite and opened by the independent

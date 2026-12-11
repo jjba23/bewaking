@@ -1,0 +1,29 @@
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "\"DejaVu Sans Mono\", ui-monospace, SFMono-Regular, Menlo, monospace", "fontSize": "17px", "lineColor": "#39ff88", "edgeLabelBackground": "#0a1114", "primaryColor": "#0d1418", "primaryTextColor": "#d6ffe9", "primaryBorderColor": "#1f6f5c", "clusterBkg": "#0a1216", "clusterBorder": "#1f6f5c"}, "flowchart": {"curve": "linear", "nodeSpacing": 30, "rankSpacing": 52, "padding": 16}}}%%
+flowchart LR
+  env["BWK5 envelope"] --> parse{"version?<br/>stamps?"}
+  parse -->|"no"| structural["structural<br/>refusal"]
+  parse -->|"yes"| suite{"suite?<br/>length?"}
+  suite -->|"no"| structural
+  suite -->|"yes"| key{"key for<br/>this suite?"}
+  key -->|"no"| wrong["wrong key<br/>kind: named"]
+  key -->|"yes"| decap["decapsulate<br/>derive"]
+  decap --> com{"commitment?<br/>fingerprint?"}
+  com -->|"no"| one["one refusal"]
+  com -->|"yes"| tag{"GCM tag?"}
+  tag -->|"no"| one
+  tag -->|"yes"| inner{"inner<br/>format?"}
+  inner -->|"no"| one
+  inner -->|"yes"| exp{"expired?"}
+  exp -->|"yes"| stale["expired at ..."]
+  exp -->|"no"| plain["plaintext"]
+
+  classDef io fill:#0d1418,stroke:#8b949e,color:#c9d1d9,stroke-width:1.2px
+  classDef step fill:#0b1a14,stroke:#39ff88,color:#affcd4,stroke-width:1.6px
+  classDef check fill:#06171c,stroke:#22d3ee,color:#a8f1ff,stroke-width:1.4px
+  classDef bad fill:#1b0a0a,stroke:#ff5c5c,color:#ffb3b3,stroke-width:1.4px
+  classDef out fill:#0f1b10,stroke:#39ff88,color:#39ff88,stroke-width:2.2px
+
+  class env,plain io
+  class decap step
+  class parse,suite,key,com,tag,inner,exp check
+  class structural,one,stale,wrong bad

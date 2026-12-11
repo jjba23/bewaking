@@ -189,9 +189,12 @@ The generated API reference is separate from it and describes each exported
 binding.
 
 The BWK5 design and its phased test plan are in
-[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]]. The Phase 1 primitives
-are covered by the BWK5 suite in ~crypto-spec.scm~; the envelope's tests arrive
-with the format.
+[[file:bwk5.org][BWK5: hybrid post-quantum envelopes]], the practical walkthrough
+is in [[file:bwk5-guide.org][BWK5 in practice]], and the normative bytes are in
+[[file:wire.org][the wire format specification]]. The primitives are covered by
+the BWK5 suite in ~crypto-spec.scm~; both envelopes, the token datum and the
+sealed file are pinned by the vector files and their specs, and the independent
+reader opens the same vectors without the Guile code.
 
 Generate the technical API documentation (requires ~guile-dokgen~ and
 ~texinfo~; both come from the channels ~channels.scm~ pins, so ~maak docs~

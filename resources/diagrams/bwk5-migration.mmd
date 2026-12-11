@@ -1,0 +1,16 @@
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "\"DejaVu Sans Mono\", ui-monospace, SFMono-Regular, Menlo, monospace", "fontSize": "17px", "lineColor": "#39ff88", "edgeLabelBackground": "#0a1114", "primaryColor": "#0d1418", "primaryTextColor": "#d6ffe9", "primaryBorderColor": "#1f6f5c", "clusterBkg": "#0a1216", "clusterBorder": "#1f6f5c"}, "flowchart": {"curve": "linear", "nodeSpacing": 32, "rankSpacing": 52, "padding": 16}}}%%
+flowchart LR
+  bwk3["BWK3 envelope<br/>1.x data"] -->|"open-legacy-envelope<br/>--format bwk3"| plain["plaintext"]
+  plain -->|"reseal-envelope<br/>bewaking migrate"| sym["BWK5-SYM envelope<br/>same two shared keys"]
+  sym -->|"reseal to a<br/>recipient key"| hyb["BWK5-HYB envelope<br/>sender needs the public key"]
+  pub["recipient public key"] -.-> hyb
+
+  classDef io fill:#0d1418,stroke:#8b949e,color:#c9d1d9,stroke-width:1.2px
+  classDef old fill:#1b1407,stroke:#ffb020,color:#ffe3ab,stroke-width:1.6px
+  classDef step fill:#0b1a14,stroke:#39ff88,color:#affcd4,stroke-width:1.6px
+  classDef out fill:#0f1b10,stroke:#39ff88,color:#39ff88,stroke-width:2.2px
+
+  class bwk3 old
+  class plain,pub io
+  class sym step
+  class hyb out
