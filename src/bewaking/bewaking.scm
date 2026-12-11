@@ -1014,19 +1014,6 @@ on every field, and returning either #t or #f representing validity status."
      (format #f "~a: there is no passphrase to derive from when sealing to a recipient key, so #:kdf does not apply."
              what))))
 
-(define (refuse-mixed-open-arguments what recipient-public-key
-                                    recipient-secret-key encryption-key
-                                    signing-key keyring)
-  "Raise unless the recipient key pair is the only opening mode given."
-  (when (or encryption-key signing-key keyring)
-    (error
-     (format #f "~a: give either the recipient key pair or the symmetric keys, not both."
-             what)))
-  (unless (and recipient-public-key recipient-secret-key)
-    (error
-     (format #f "~a: opening needs both #:recipient-public-key and #:recipient-secret-key."
-             what))))
-
 (define (recipient-key-id key-id)
   "Return the key id to record in a BWK5 envelope: @var{key-id} unless the
    caller left the BWK3 default, in which case #f lets the envelope derive the

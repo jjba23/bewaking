@@ -27,8 +27,12 @@ ships.
   dispatches on the version tag, the explicit =open-legacy-envelope= /
   =--format bwk3= path, recipient key-ring entries, =reseal-envelope=,
   =bewaking migrate=, and =bwk5-sym-vectors.json= (2.0.0).
-- Still open: the external cryptographic review, an implementation by another
-  project, and token and sealed-file vectors under =BWK5= (issue #7).
+- Implemented and pinned: the token datum and the sealed file over both suites,
+  =bwk5-tokens.json= (2.1.0). The symmetric tokens are reproduced byte for
+  byte, and the independent reader opens every one of them.
+- Still open: the external cryptographic review and an implementation by another
+  project (issue #7). Neither can be closed by this project alone, and the
+  release that makes =BWK5-HYB= the default writer waits for the review.
 
 The =BWK5-HYB= and =BWK5-SYM= bytes are normative in
 [[file:wire.org::#the-bwk5-envelope][the wire format specification]], each
@@ -1255,8 +1259,9 @@ each of the nine body regions and in each header field; the wrong key pair; the
 wrong public half against the right secret half; an unknown suite; a non-zero
 flags byte; a truncated body; a body that is not Base64url; a BWK3 envelope;
 =g3= applied twice and =g3= skipped; expiry and max-age, including that a
-tampered envelope reports tampering rather than expiry. The 1 MiB payload and
-the published vectors are still open.
+tampered envelope reports tampering rather than expiry. The published vectors
+are opened on every run, and the 1 MiB payload is a round-trip test in
+=benchmark/benchmark.scm= rather than a vector.
 
 ** Phase 3: API, CLI and key ring (issue #5)
 
@@ -1327,6 +1332,13 @@ BWK5; migration reports every success and every failure; no silent fallback.
 - [ ] External cryptographic review. Fix every finding that is not explicitly
   accepted with a written reason.
 - [X] Release =2.0.0=; keep 1.x security fixes for BWK3 for the stated window.
+- [X] Pin the token datum and the sealed file over both suites:
+  =resources/vectors/bwk5-tokens.json=, written by
+  =generate-bwk5-token-vectors.scm=, reproduced by
+  =test/veritas/unit/bwk5-token-vectors-spec.scm= and opened by the
+  independent reader. Two =BWK5-SYM= tokens are deterministic and byte-pinned;
+  the =BWK5-HYB= token is recorded as an envelope, because its KEM draws its
+  own randomness. Released in 2.1.0.
 
 Acceptance: two independent implementations agree on the vectors; the docs
 build; the suite is green; the review is signed off. The release is tagged
@@ -1511,3 +1523,10 @@ can disagree with one without re-reading the whole document.
   normative in [[file:wire.org][the wire format specification]] and pinned by
   =resources/vectors/bwk5-sym-vectors.json=; 2.0.0 releases it as the default
   writer. The external review is still outstanding.
+- 2026-12-11: Pinned the token datum and the sealed file over both suites in
+  =resources/vectors/bwk5-tokens.json=, reproduced by its own suite and opened
+  by the independent reader. The payload sentence in this page is stated the
+  way the bytes are: the caller hands =Base64(write(datum))=, and the envelope
+  garbles the text it was given. 2.1.0 releases it. The two items that need a
+  third party remain: an implementation by another project, and the external
+  review.

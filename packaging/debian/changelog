@@ -1,3 +1,18 @@
+bewaking (2.1.0-1) unstable; urgency=medium
+
+  * Pins the BWK5 token datum and the sealed file over both suites, in
+    bwk5-tokens.json, reproduced by its own suite and opened by the independent
+    reader.
+  - Corrects the payload sentence in the design and the specification: the
+    caller hands Base64(write(datum)) and the envelope garbles the text it was
+    given.
+  - Removes a dead helper; guild compile -W3 is clean. No envelope byte changed,
+    so 2.0.x and 2.1.0 read each other's data.
+  The external cryptographic review and an implementation by another project
+  remain outstanding; the format is stable and reviewable, not audited.
+
+ -- Josep Bigorra <jjbigorra@gmail.com>  Fri, 11 Dec 2026 11:25:10 +0100
+
 bewaking (2.0.2-1) unstable; urgency=medium
 
   * Adds a private vulnerability-reporting policy. No code or format change.

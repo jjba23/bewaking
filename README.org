@@ -36,8 +36,10 @@ layout as ~openssl enc -aes256 -pbkdf2~.
   external cryptographic review.
 - =BWK5-SYM= is compact enough for cookies. =BWK5-HYB= is for sealed files,
   objects and carriers where the KEM material fits.
-- The token payload under =BWK5= does not have its own vectors yet; that is the
-  one part of the format still pinned only by the envelope vectors.
+- Both envelope suites and the token datum over them are pinned by vector files,
+  and every published BWK5 vector is opened by that reader on each run. What is
+  still outstanding is the external cryptographic review and an implementation
+  by another project: neither can be closed from inside this repository.
 
 * Security
 :PROPERTIES:

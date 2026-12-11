@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        2.0.2
+Version:        2.1.0
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,15 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Fri Dec 11 2026 Josep Bigorra <jjbigorra@gmail.com> - 2.1.0
+- Pins the BWK5 token datum and the sealed file over both suites, in
+  bwk5-tokens.json, reproduced by its own suite and opened by the independent
+  reader.
+- Corrects the payload sentence in the design and the specification: the caller
+  hands Base64(write(datum)) and the envelope garbles the text it is given.
+- Removes a dead helper; guild compile -W3 is clean. No envelope byte changed.
+- The external cryptographic review and an implementation by another project
+  remain outstanding; the format is stable and reviewable, not audited.
 * Wed Dec 09 2026 Josep Bigorra <jjbigorra@gmail.com> - 2.0.2
 - Adds a private vulnerability-reporting policy. No code or format change.
   - SECURITY.md names the supported lines, what a report should include, what is in scope, and the documented limits that are not vulnerabilities.

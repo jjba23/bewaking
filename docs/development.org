@@ -67,6 +67,10 @@ Current coverage includes:
   implementation itself: NIST ACVP ML-KEM-768 key generation, encapsulation and
   decapsulation, RFC 7748 X25519, RFC 5869 HKDF-SHA256 and an OpenSSL 3.5
   component vector, plus malformed and low-order input rejection,
+- the BWK5 envelopes and the token layer over them, against the five published
+  vector files: both suites reproduced from their recorded draws or opened with
+  the recorded key pair, the token datum and the two-line sealed file, and the
+  refusals that a flipped header, salt, nonce, tag or KEM byte must get,
 - the CLI: dispatch and exit codes, token and object round-trips through the
   command line, key-id/keyring rotation, rotation-metadata enforcement and
   =token inspect= audit output, and password commands,

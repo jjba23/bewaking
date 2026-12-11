@@ -921,11 +921,121 @@ def open_sym_vectors(data, quiet):
     return 0
 
 
+def open_token_vectors(data, quiet):
+    """Open the token file: both token paths and one sealed file.
+
+    A token's plaintext is =Base64(write(datum))=.  Opening it here checks the
+    datum serialization the Guile library wrote, byte for byte, without this
+    file ever reading the library: the recorded payloadText is compared with
+    the Base64-decoded plaintext.
+    """
+    failures = 0
+    encryption_key, signing_key = data["encryptionKey"], data["signingKey"]
+    for token in data["symmetric"]:
+        name = token["name"]
+        try:
+            plaintext, key_id, created_at, expires_at, fields = open_sym_envelope(
+                token["token"], encryption_key, signing_key)
+        except Refused as exc:
+            print("FAIL  %-14s %s" % (name, exc))
+            failures += 1
+            continue
+        try:
+            payload = base64.b64decode(plaintext, validate=True).decode("utf-8")
+        except Exception:
+            print("FAIL  %-14s the plaintext is not Base64(datum)" % name)
+            failures += 1
+            continue
+        if plaintext != token["plaintextBase64"]:
+            print("FAIL  %-14s plaintext %r, recorded %r"
+                  % (name, plaintext[:40], token["plaintextBase64"][:40]))
+            failures += 1
+            continue
+        if payload != token["payloadText"]:
+            print("FAIL  %-14s datum %r, recorded %r"
+                  % (name, payload[:60], token["payloadText"][:60]))
+            failures += 1
+            continue
+        if ".".join(["BWK5", key_id, str(created_at), expires_at]) != token["header"]:
+            print("FAIL  %-14s header %s, recorded %s"
+                  % (name, ".".join([key_id, str(created_at), expires_at]),
+                     token["header"]))
+            failures += 1
+            continue
+        print("ok    %-14s %3d chars  kdf=0x%02x  key=%s  datum=%r"
+              % (name, len(token["token"]), fields["kdf_id"], key_id,
+                 payload[:48]))
+
+    hybrid = data["hybrid"]
+    key = hybrid["key"]
+    for token in hybrid["tokens"]:
+        name = token["name"]
+        try:
+            plaintext, key_id, created_at, expires_at, fields = open_envelope(
+                token["token"], key["publicKeyHex"], key["secretKeyHex"])
+        except Refused as exc:
+            print("FAIL  %-14s %s" % (name, exc))
+            failures += 1
+            continue
+        try:
+            payload = base64.b64decode(plaintext, validate=True).decode("utf-8")
+        except Exception:
+            print("FAIL  %-14s the plaintext is not Base64(datum)" % name)
+            failures += 1
+            continue
+        if payload != token["payloadText"]:
+            print("FAIL  %-14s datum %r, recorded %r"
+                  % (name, payload[:60], token["payloadText"][:60]))
+            failures += 1
+            continue
+        if key_id != key["keyId"]:
+            print("FAIL  %-14s key id %s, recorded %s"
+                  % (name, key_id, key["keyId"]))
+            failures += 1
+            continue
+        print("ok    %-14s %3d chars  key=%s  datum=%r"
+              % (name, len(token["token"]), key_id, payload[:48]))
+
+    for sealed_file in data["sealedFiles"]:
+        name = sealed_file["name"]
+        lines = sealed_file["text"].rstrip().split("\n")
+        if len(lines) != 2 or lines[0] != "bewaking-sealed 1":
+            print("FAIL  %-14s the file is not a header and one body" % name)
+            failures += 1
+            continue
+        try:
+            plaintext, key_id, created_at, expires_at, fields = open_sym_envelope(
+                lines[1], encryption_key, signing_key)
+        except Refused as exc:
+            print("FAIL  %-14s %s" % (name, exc))
+            failures += 1
+            continue
+        if lines[1] != sealed_file["envelope"]:
+            print("FAIL  %-14s the body line is not the recorded envelope" % name)
+            failures += 1
+            continue
+        if plaintext != data["symmetric"][0]["plaintextBase64"]:
+            print("FAIL  %-14s opens to a different plaintext" % name)
+            failures += 1
+            continue
+        print("ok    %-14s header and one body line  key=%s" % (name, key_id))
+
+    if failures:
+        print("%d token or sealed-file vectors did not open" % failures)
+        return 1
+    count = len(data["symmetric"]) + len(hybrid["tokens"]) + len(data["sealedFiles"])
+    print("all %d token and sealed-file vectors opened and matched the record"
+          % count)
+    return 0
+
+
 def open_vectors(path, quiet):
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
     if data.get("suite") == "BWK5-SYM":
         return open_sym_vectors(data, quiet)
+    if "symmetric" in data:
+        return open_token_vectors(data, quiet)
     return open_hyb_vectors(data, quiet)
 
 
@@ -946,6 +1056,7 @@ def main(argv):
     files = args if args else [
         os.path.join(VECTORS, "bwk5-hyb-vectors.json"),
         os.path.join(VECTORS, "bwk5-sym-vectors.json"),
+        os.path.join(VECTORS, "bwk5-tokens.json"),
     ]
 
     try:

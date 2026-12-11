@@ -18,6 +18,12 @@ envelope, removes the three garbles, derives the keys, checks the commitment,
 and decrypts, using only the platform for the primitives.  It reads both
 suites: =0x02=, BWK5-HYB, and =0x01=, BWK5-SYM.
 
+It also reads =bwk5-tokens.json=, which is the layer above the envelope: it
+decodes the token datum from the plaintext it opened and compares it with the
+recorded text, so the serialization is checked by a reader that never calls
+Guile's ~write~, and it checks that the sealed file is the header line and the
+one body line it claims to be.
+
 It exists to answer one question the library cannot answer about itself: does
 the design document, read by someone who has not seen the code, produce a
 reader that opens the same envelopes?  A format whose only implementation is
@@ -34,7 +40,8 @@ python3 resources/interop/bwk5_open.py
 
 It needs no arguments and no installation, and it works from any directory
 because it finds the vectors beside itself.  With no argument it opens the
-hybrid file and then the symmetric one; an argument names a single vector file.
+hybrid file, the symmetric one and the token file; an argument names a single
+vector file.
 The exit status is 0 only when every envelope opens to its recorded plaintext;
 =--quiet= drops the self-check and refusal lines and keeps one line per vector.
 
@@ -89,7 +96,17 @@ ok    pbkdf2-empty  0 chars  kdf=0x01  key=2026a  plaintext=''
 ok    pbkdf2-sentence 43 chars  kdf=0x01  key=2026a  plaintext='the quick brown fox jumps over the lazy dog'
 ok    argon2id     15 chars  kdf=0x02  key=2026a  plaintext='argon2id vector'
 all 3 BWK5-SYM envelopes opened and matched the recorded plaintext
+== bwk5-tokens.json ==
+ok    pbkdf2-token   744 chars  kdf=0x01  key=default  datum='((token-type . bewaking-token) (token-id . "123e'
+ok    argon2id-token 797 chars  kdf=0x02  key=default  datum='((token-type . bewaking-token) (token-id . "323e'
+ok    hybrid-token   2290 chars  key=pq-9cadd80b0e77010c  datum='((token-type . bewaking-token) (token-id . "223e'
+ok    sealed-file-sym header and one body line  key=default
+all 4 token and sealed-file vectors opened and matched the record
 #+end_src
+
+The hybrid key id and the token length change whenever that vector is
+regenerated, because each run draws a fresh key pair.  The two symmetric lines
+are stable: their draws are recorded.
 
 * What it proves
 :PROPERTIES:
@@ -126,6 +143,14 @@ all 3 BWK5-SYM envelopes opened and matched the recorded plaintext
   derivation as well as a second parser.  The SYM file also pins the seal path,
   because its three draws are recorded and the Guile suite reproduces every
   byte.
+- The token datum is readable from the bytes alone.  The four token and
+  sealed-file vectors open, their plaintext Base64-decodes to the recorded
+  =payloadText= character for character, and the field order is the one
+  =docs/wire.org= writes.  That is what
+  pins the datum: it travels with the vector, so an implementation in any
+  language can check its own serializer without reimplementing the envelope
+  first.  The sealed file is checked as text, and its one body line is the
+  envelope that opens.
 
 Everything above is checked on every run, not once: the self-check line and
 the refusal line are recomputed each time the script runs.
@@ -156,8 +181,9 @@ the refusal line are recomputed each time the script runs.
 - *Not the ML-KEM implementation.*  It is OpenSSL's.  A bug in libcrypto is
   invisible from here, and so is the FIPS 203 encapsulation-key modulus check,
   which only a sealer needs.
-- *Not the size budget, the CLI, or the file format.*  Only envelope strings
-  from the vector file pass through this reader.
+- *Not the size budget or the CLI.*  The sealed file is checked as far as its
+  two-line text shape and its envelope; the library's CLI and the on-disk
+  readers are not exercised here.
 
 * What the design leaves open
 :PROPERTIES:
@@ -175,7 +201,7 @@ Each is either pinned by the vectors or flagged, never silently chosen.
 | Is the tag part of the ciphertext field or separate?         | Separate: =ciphertext(n) tag(16)=, so the body's last 16 bytes are the tag. |
 | Which IV decrypts the inner CBC, the derived one or the stored one? | The stored one.  The vectors also satisfy =stored == okm[32 .. 48)=, so both readings agree on these envelopes; the script checks the equality and would notice a sealer that only derived it. |
 | What unit does the inner garble count?                       | Characters.  The UTF-8 vector fails under a byte-wise =g1=. |
-| Is the payload =g1(Base64(write(datum)))=?                   | *No.*  The vectors carry =g1= directly over the plaintext characters; see below. |
+| Does the envelope seal =g1(Base64(write(datum)))=?           | *No.*  The envelope garbles the string it is given. A token layer hands it =Base64(write(datum))=, so a token envelope carries that Base64; a bare =bwk5-hyb-seal= call does not. |
 | Is the inner Base64 padded?                                  | Padded when the length needs it: two of the three vectors end in one or two =~= characters, and the decode is the standard one. |
 
 ** The payload layer, and a stale sentence in the design
@@ -203,7 +229,7 @@ padding characters, which is ordinary standard Base64 of the inner seal, so the
 absent Base64 is specifically the payload's.
 
 This reader follows the bytes, because the bytes are what an opener must parse.
-A reader who follows the sentence produces a refusal on every vector.
+A reader who assumes a second Base64 inside the envelope refuses every vector.
 
 The author of this file checked =src/bewaking/bwk5.scm= *after* the reader
 worked, to find out whether the document or the sealer was stale.  The sealer
@@ -213,7 +239,11 @@ builds the payload as
 (pkcs7-pad (string->utf8 (string-garble plaintext)))
 #+end_src
 
-so the sentence in the design is the part that does not match the shipped
-format.  Until it is corrected, a second implementer should read the payload
-as =g1= over the plaintext characters, and the design text should either drop
-the =Base64= or explain which of the two paths it describes.
+so the old sentence was the part that did not match the shipped format.  It is
+now stated the way the bytes are, in both
+[[file:../../docs/bwk5.org][the design]] and
+[[file:../../docs/wire.org][the specification]]: the caller hands
+=Base64(write(datum))= where it has a datum, and the envelope garbles the
+text it was given and nothing more.  The token vectors in
+[[file:../vectors/bwk5-tokens.json][bwk5-tokens.json]] pin that for both
+suites, so the sentence and the bytes can no longer drift apart unnoticed.

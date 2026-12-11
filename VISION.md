@@ -88,9 +88,10 @@ the obfuscation.
 
 ## Features that are in scope and not built yet
 
-- **BWK5 token and sealed-file vectors.** Both envelope suites are pinned, but
-  the token payload under `BWK5` still needs one envelope per token shape before
-  its datum serialization is pinned the way `BWK3`'s is.
+- **BWK5-HYB as the default writer.** Both suites are pinned, and a token or an
+  object already seals to a recipient key when one is given. Making the hybrid
+  envelope the *default* would change what every deployment ships, so it waits
+  for the review rather than trading reviewability for adoption.
 - **An implementation by another project, and an external cryptographic
   review.** Two implementations by this project show the specification is
   followable; they do not show that the design is right. The review is the

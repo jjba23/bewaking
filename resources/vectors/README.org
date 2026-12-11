@@ -102,3 +102,36 @@ guix shell -m manifest.scm -- guile -L ./src \
 The suite reproduces every byte and opens it again, and the independent reader
 in [[file:../interop/README.org][resources/interop]] opens the same envelopes
 from the specification.  The file is MIT licensed.
+
+* BWK5 token and sealed-file vectors
+:PROPERTIES:
+:CUSTOM_ID: bwk5-token-vectors
+:END:
+
+=bwk5-tokens.json= pins the layer above the envelope: a token's payload is
+=Base64(write(datum))=, and the sealed file is the two-line text that holds an
+envelope.  It covers both suites.
+
+| Field                          | Meaning                                                    |
+|--------------------------------+------------------------------------------------------------|
+| =symmetric=                    | two =BWK5-SYM= tokens -- one PBKDF2, one Argon2id -- each with its header, =payloadText=, =plaintextBase64=, =token= and the three draws |
+| =hybrid=                       | one fixed recipient key pair and a token sealed to it          |
+| =sealedFiles=                  | an envelope and the exact text =sealed-file-text= prints      |
+
+The symmetric tokens are byte-pinned: the suite reseals each from its recorded
+inner salt, GCM salt and nonce, compares the whole token string, then opens it
+and compares the datum.  The hybrid token draws fresh KEM randomness, so it is
+recorded as an envelope to open, exactly like =bwk5-hyb-vectors.json=.
+
+=bwk5-tokens.json= is written by =generate-bwk5-token-vectors.scm=:
+
+#+begin_src shell
+guix shell -m manifest.scm -- guile -L ./src \
+  resources/vectors/generate-bwk5-token-vectors.scm \
+  > resources/vectors/bwk5-tokens.json
+#+end_src
+
+The independent reader in [[file:../interop/README.org][resources/interop]]
+opens all four entries and decodes the datum from what it opened, so the
+serialization is checked by a reader that never calls Guile's ~write~.  The
+secret key in the hybrid section is test data, not a secret.

@@ -19,9 +19,9 @@ the code disagree, that is a bug in one of them, and the vectors in
 
 The document has two halves. The first specifies =BWK3=, which stays here
 because 1.x data is in it and because it is still readable through the explicit
-legacy path at the end. The second specifies =BWK5= and its suite =0x02=,
-=BWK5-HYB=. Suite =0x01=, =BWK5-SYM=, is still a draft with no vectors of its
-own and is not specified here.
+legacy path at the end. The second specifies =BWK5= and its two suites, =0x02=,
+=BWK5-HYB=, and =0x01=, =BWK5-SYM=. Each suite is pinned by its own vector file,
+and the token layer that sits above both is pinned by a third.
 
 The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
@@ -520,11 +520,11 @@ body       = g3(Base64url(suite || flags || ... || ciphertext || tag))
   *characters*; a byte-wise inverse recovers the wrong string as soon as the
   text is not ASCII.
 
-The design document at [[file:bwk5.org::#bwk5-hyb-body][the inner seal for HYB]]
-still writes this layer as =g1(Base64(write(datum)))=. The shipped envelopes and
-the pinned vectors carry no Base64 here: the CBC plaintext is the plaintext
-itself with its halves reversed. The vectors decide, and a reader built from the
-sentence alone refuses every one of them. See
+The envelope garbles the text it is given, and nothing more. A token or an
+object hands it =Base64(write(datum))=, so the CBC plaintext of such an envelope
+is that Base64 text with its halves reversed, and not a second Base64 of it. A
+reader that added one would refuse every vector: the pinned hybrid envelopes
+carry =g1= over the characters of the string the sealer was given. See
 [[file:../resources/interop/README.org][the interoperability note]].
 
 * BWK5 layered garbling
@@ -687,6 +687,31 @@ UTF-8. The refusal rule is the BWK3 and HYB one: a wrong key, an altered
 prefix, an altered header and a rejected =kdf-id= all produce one answer, and
 expiry is the one distinguishable case, only after the tag.
 
+* The BWK5 token payload
+:PROPERTIES:
+:CUSTOM_ID: the-bwk5-token-payload
+:END:
+
+The token datum of [[#the-token-payload][The token payload]] is the token layer's, not
+=BWK3='s. =generate-token= hands the same ordered alist to whichever suite
+seals it, so a =BWK5-SYM= token and a =BWK5-HYB= token carry the same
+=Base64(write(datum))= text, and only the envelope around it differs.
+[[file:../resources/vectors/bwk5-tokens.json][bwk5-tokens.json]] pins that for both
+suites:
+
+| field                          | meaning                                                       |
+|--------------------------------+---------------------------------------------------------------|
+| ~symmetric~                    | two =BWK5-SYM= tokens, with the three draws that make them deterministic, their header, ~payloadText~, ~plaintextBase64~ and ~token~ |
+| ~hybrid~                       | one =BWK5-HYB= token sealed to the recorded key pair, with the same outputs |
+| ~sealedFiles~                  | an envelope and the exact two-line file text it prints as       |
+
+The symmetric tokens are reproduced byte for byte by the suite, and both
+suites' tokens are opened and compared with the recorded datum. The independent
+reader opens all of them too, so the datum comes back out of the bytes without
+Guile's ~read~. The recorded ~payloadText~ is still Guile's ~write~ output, so
+what the vector pins is the contract; the reader shows that the bytes follow
+it.
+
 * The BWK3 legacy path
 :PROPERTIES:
 :CUSTOM_ID: the-bwk3-legacy-path
@@ -717,13 +742,14 @@ history page.
 :CUSTOM_ID: vectors
 :END:
 
-There are four pinned files, and each decides a different question:
+There are five pinned files, and each decides a different question:
 
 | file                                                                         | decides                                    |
 |------------------------------------------------------------------------------+--------------------------------------------|
 | [[file:../resources/vectors/bwk3-vectors.json][bwk3-vectors.json]]             | the BWK3 pipeline, end to end              |
 | [[file:../resources/vectors/bwk5-hyb-vectors.json][bwk5-hyb-vectors.json]]         | the BWK5-HYB open path, end to end         |
 | [[file:../resources/vectors/bwk5-sym-vectors.json][bwk5-sym-vectors.json]]         | the BWK5-SYM seal and open path, end to end |
+| [[file:../resources/vectors/bwk5-tokens.json][bwk5-tokens.json]]             | the token datum and the sealed file, over both suites |
 | [[file:../resources/vectors/bwk5-primitives.json][bwk5-primitives.json]]          | the primitives BWK5 is built from          |
 
 [[file:../resources/vectors/bwk3-vectors.json][bwk3-vectors.json]] holds the
@@ -764,11 +790,13 @@ outputs, so an implementation can check its datum serialization without
 reimplementing the rest first. The sealed-file vector pairs an envelope with the
 exact file text.
 
-Every vector here was produced by this implementation and then opened by an
-independent implementation written from this document alone, using OpenSSL's
-primitives through Python's ~cryptography~. That is what makes them a
-conformance test rather than a snapshot of whatever the code did. The suite
-checks them on every run (~maak test~, see
+Every BWK5 vector here was produced by this implementation and then opened by a
+reader written from this document alone, which reaches OpenSSL through Python
+(~ctypes~ and the ~openssl~ command, no ~cryptography~ package). That is what
+makes them a conformance test rather than a snapshot of whatever the code did.
+The BWK3 vectors predate that reader: they are opened through the legacy path by
+the suite and by the migration tests, and no third implementation reads them.
+The suite checks every vector on each run (~maak test~, see
 [[file:development.org::#testing][Testing]]); a change to the pipeline that
 leaves a vector unmatched fails there.
 
@@ -861,10 +889,10 @@ that a reader of this document knows exactly how far its authority reaches:
 | =0x01=, BWK5-SYM                       | specified here, pinned by =bwk5-sym-vectors.json=          |
 | the hybrid key schedule and commitment | specified here, pinned by the same file                    |
 | the three garbles                     | specified here, round-tripped at every length 0 to 256     |
-| a second implementation                | =resources/interop/bwk5_open.py=, opens both suites and all six vectors |
+| a second implementation                | =resources/interop/bwk5_open.py=, opens both suites and the token layer |
 | an implementation by another project   | *outstanding*                                              |
 | an external cryptographic review       | *outstanding*                                              |
-| the token payload under =BWK5=         | no vector; the datum serialization is not pinned            |
+| the token payload under =BWK5=         | specified here, pinned by =bwk5-tokens.json= for both suites |
 | the key files, key ring and CLI        | implemented, not specified here                            |
 | =BWK3=                                 | readable, through the explicit legacy path only             |
 
@@ -875,5 +903,3 @@ vectors are readable. It does not show that the design is right. That is what
 the external review is for, and until it is signed off these bytes should be
 treated as stable and reviewable rather than as audited.
 
-The token payload still needs one envelope per token shape before the datum
-serialization can be pinned for =BWK5= the way it is for =BWK3=.
