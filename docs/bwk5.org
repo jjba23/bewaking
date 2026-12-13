@@ -1058,22 +1058,27 @@ table quotes a selection; the file has every row and its run count.
 
 | Operation                            | Payload | Min ms | Median ms |
 |--------------------------------------+---------+--------+-----------|
-| seal BWK5-SYM (PBKDF2)               |     0 B |  3.505 |     3.673 |
-| open BWK5-SYM (PBKDF2)               |     0 B |  3.500 |     3.652 |
-| seal BWK5-SYM (PBKDF2)               |   1 KiB |  3.633 |     3.736 |
-| open BWK5-SYM (PBKDF2)               |   1 KiB |  3.614 |     3.704 |
-| seal BWK5-SYM (PBKDF2)               |   1 MiB | 111.890 |   116.851 |
-| open BWK5-SYM (PBKDF2)               |   1 MiB | 138.789 |   158.574 |
-| seal BWK5-SYM (Argon2id, 8 MiB)      |   256 B |  6.928 |     7.730 |
-| open BWK5-SYM (Argon2id, 8 MiB)      |   256 B |  6.475 |     6.935 |
-| seal BWK5-HYB                        |     0 B |  0.437 |     0.534 |
-| open BWK5-HYB                        |     0 B |  0.271 |     0.322 |
-| seal BWK5-HYB                        |   1 KiB |  0.578 |     0.820 |
-| open BWK5-HYB                        |   1 KiB |  0.398 |     0.544 |
-| generate-token (BWK5-SYM)            |   small |  3.767 |     4.151 |
-| decrypt-token (BWK5-SYM)             |   small |  3.786 |     4.534 |
-| hybrid key pair (X25519 + ML-KEM-768)|       - |  3.254 |     3.309 |
-| X25519 key pair                      |       - |  0.136 |     0.145 |
+| seal BWK5-SYM (PBKDF2)               |     0 B |  4.523 |     4.773 |
+| open BWK5-SYM (PBKDF2, first open)   |     0 B |  4.453 |     4.671 |
+| open BWK5-SYM (PBKDF2, warm cache)   |     0 B |  0.037 |     0.041 |
+| seal BWK5-SYM (PBKDF2)               |   1 KiB |  4.645 |     4.768 |
+| open BWK5-SYM (PBKDF2, first open)   |   1 KiB |  4.599 |     4.784 |
+| open BWK5-SYM (PBKDF2, warm cache)   |   1 KiB |  0.204 |     0.211 |
+| seal BWK5-SYM (PBKDF2)               |   1 MiB | 132.512 |   142.569 |
+| open BWK5-SYM (PBKDF2, first open)   |   1 MiB | 170.748 |   172.573 |
+| open BWK5-SYM (PBKDF2, warm cache)   |   1 MiB | 165.562 |   169.528 |
+| seal BWK5-SYM (Argon2id, 8 MiB)      |   256 B |  7.253 |     7.590 |
+| open BWK5-SYM (Argon2id, first open) |   256 B |  7.285 |     7.665 |
+| open BWK5-SYM (Argon2id, warm cache) |   256 B |  0.104 |     0.109 |
+| seal BWK5-HYB                        |     0 B |  0.544 |     0.569 |
+| open BWK5-HYB                        |     0 B |  0.335 |     0.346 |
+| seal BWK5-HYB                        |   1 KiB |  0.676 |     0.705 |
+| open BWK5-HYB                        |   1 KiB |  0.454 |     0.467 |
+| generate-token (BWK5-SYM)            |   small |  4.664 |     5.076 |
+| decrypt-token (BWK5-SYM, first open) |   small |  4.737 |     4.998 |
+| decrypt-token (BWK5-SYM, warm cache) |   small |  0.133 |     0.139 |
+| hybrid key pair (X25519 + ML-KEM-768)|       - |  3.841 |     3.923 |
+| X25519 key pair                      |       - |  0.164 |     0.168 |
 
 The 1.2.0 run of an earlier, HYB-only benchmark put seal at 0.51 ms mean and
 open at 0.30 ms mean for a 256-byte payload; the benchmark above is the current
@@ -1086,17 +1091,25 @@ What the table says about the design:
   request has chosen the wrong shape; one that does it once and seals envelopes
   is fine.
 - *The symmetric suite is dominated by its two PBKDF2 derivations, not the
-  payload.* Ten thousand iterations on each of the two layers cost about 3.5 ms
+  payload.* Ten thousand iterations on each of the two layers cost about 4.8 ms
   whatever the payload is, until the cipher and the three permutations take over
   around a megabyte. Argon2id at 8 MiB adds about 3 ms per layer, which is the
   point of the memory-hard option.
+- *An open that has seen its token before skips both derivations.* The
+  derived-key cache is keyed on the derivation's inputs, and a session token is
+  the same every request, so a warm open costs 0.04 ms at 0 B instead of 4.7 ms,
+  and a warm Argon2id open 0.11 ms instead of 7.7 ms. Sealing and the first open
+  still pay, because every seal draws a fresh salt. The 1 MiB warm row barely
+  moves, because there the base64 decoding and the permutations dominate
+  (~170 ms of the ~173 ms), not the derivations.
 - *The hybrid suite is dominated by the KEM.* Sealing a 1 KiB payload costs
   about 0.6 ms and opening it about 0.4 ms; the payload is a rounding error
-  until it is large.
-- *A megabyte is a file, not a cookie.* A 1 MiB symmetric envelope costs about a
-  tenth of a second in the cipher and the permutations, and the hybrid material
-  puts it out of a cookie at any size. The 1 MiB case is a round-trip test, not
-  a carrier recommendation.
+  until it is large. Its KEM draws fresh randomness per envelope, so the
+  derived-key cache never applies to it.
+- *A megabyte is a file, not a cookie.* A 1 MiB symmetric envelope costs about
+  0.14 s to seal and 0.17 s to open, mostly in the Base64 decoding and the three
+  permutations, and the hybrid material puts it out of a cookie at any size. The
+  1 MiB case is a round-trip test, not a carrier recommendation.
 
 * Security considerations
 :PROPERTIES:

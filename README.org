@@ -47,7 +47,7 @@ the format audited, and they do not replace the external review.
 :CUSTOM_ID: status
 :END:
 
-- The current release is 2.x. =BWK5= is the default writer and the only format
+- The current release is 3.x. =BWK5= is the default writer and the only format
   =open-envelope= accepts; =BWK3= is read through =open-legacy-envelope= in the
   library or =--format bwk3= on the command line.
 - The format is specified in [[file:docs/wire.org][the wire format specification]], pinned by
@@ -83,6 +83,9 @@ Bewaking is designed to fail closed:
 - The Argon2id cost an inbound body records is bounded before it is paid, at the
   outer layer and at the inner seal, so a crafted body cannot ask this process
   for the 4 GiB the underlying primitive would accept.
+- A key pair that cannot be safe is refused when sealing: a key below 32 bytes
+  under PBKDF2, or one key used for both layers, raises before anything is
+  sealed. Opening stays permissive, so data sealed before the rule still opens.
 - A key passed as a command-line argument is warned about: the process list and
   the shell history already hold it. Prefer =--encryption-key-file=,
   =--signing-key-file=, =--token-file= or the =BEWAKING_*= environment variables.
@@ -101,7 +104,7 @@ in a public issue: [[file:SECURITY.md][SECURITY.md]].
 :END:
 
 #+begin_src shell
-# The canonical implementation's suite: 11 files, 69 suites, 238 tests.
+# The canonical implementation's suite: 11 files, 71 suites, 248 tests.
 maak test
 
 # Two readers written from the specification, sharing no code.

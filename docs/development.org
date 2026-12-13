@@ -96,6 +96,16 @@ Current coverage includes:
   Python and in Rust, under both PBKDF2 and Argon2id, and a flipped ciphertext
   byte, a wrong key, altered associated data or an unknown key-derivation id
   are all refused,
+- the nonce contract and the derived-key cache: the GCM primitive refuses a
+  nonce that is not 12 bytes in both directions, two seals of one payload draw a
+  fresh salt and a fresh nonce, a repeated derivation calls the KDF once,
+  distinct inputs are distinct cache entries, every answer is a copy, an evicted
+  entry is zeroed in place, and a warm cache seals exactly the bytes a cold one
+  does,
+- the key rules the format states: sealing refuses a key below 32 bytes under
+  PBKDF2 and refuses one key used for both layers, while the documented Argon2id
+  passphrase path still seals and opens, and opening remains permissive for data
+  sealed before the rule,
 - the properties that make the source safe to publish: decrypted data is parsed
   with ~read~ and never evaluated (a sealed value that looks like a program
   comes back as a string, and Guile's ~#.~ is off), the attacker-chosen Argon2id

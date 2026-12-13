@@ -296,11 +296,11 @@ wrong-shape key is refused; there is no fallback to the other suite.
 =#:max-kdf-memory-kib= and =#:max-kdf-iterations= are the ceiling on the
 Argon2id cost the sealed body may record. The key is derived from that recorded
 cost *before* the tag can be checked, so the cost is the sender's choice until
-the reader bounds it: 256 MiB and 16 passes by default, well above the 64 MiB
-and three passes bewaking seals with. Data sealed deliberately above the ceiling
-opens once the caller raises it; a crafted body that asks for 4 GiB never costs
-more than a refusal. A deployment that accepts tokens from outside keeps these
-at what its own tokens need — they are the only thing between a stranger's token
+the reader bounds it: 64 MiB and 16 passes by default, the same memory and
+passes bewaking seals with. Data sealed deliberately above the ceiling opens
+once the caller raises it; a crafted body that asks for 4 GiB never costs more
+than a refusal. A deployment that accepts tokens from outside keeps these at
+what its own tokens need — they are the only thing between a stranger's token
 and this process's memory and time.
 
 ** Reproducible sealing
@@ -336,8 +336,8 @@ automatically when opening. New data is sealed with a chosen key id.
 
 #+begin_src scheme
 (define keyring
-  '(("2026a" (encryption-key . "e1") (signing-key . "s1"))
-    ("2025b" (encryption-key . "e0") (signing-key . "s0"))))
+  '(("2026a" (encryption-key . "2b7e151628aed2a6abf7158809cf4f3c") (signing-key . "09cf4f3c2b7e151628aed2a6abf71588"))
+    ("2025b" (encryption-key . "0f1e2d3c4b5a69788796a5b4c3d2e1f0") (signing-key . "f0e1d2c3b4a5968778695a4b3c2d1e0f"))))
 
 ;; Seal with the current key.
 (define sealed (encrypt-object #:payload '((plan . pro))
@@ -364,9 +364,9 @@ run time instead of relying on discipline:
 
 #+begin_src scheme
 (define keyring
-  '(("2026a" (encryption-key . "e1") (signing-key . "s1")
+  '(("2026a" (encryption-key . "2b7e151628aed2a6abf7158809cf4f3c") (signing-key . "09cf4f3c2b7e151628aed2a6abf71588")
              (not-before . 1780000000))
-    ("2025b" (encryption-key . "e0") (signing-key . "s0")
+    ("2025b" (encryption-key . "0f1e2d3c4b5a69788796a5b4c3d2e1f0") (signing-key . "f0e1d2c3b4a5968778695a4b3c2d1e0f")
              (not-after . 1790000000))))
 
 ;; Raises while the window rejects the key: the data is sealed with a key that

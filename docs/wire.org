@@ -51,6 +51,17 @@ vectors, so an implementation can interoperate without porting Guile's ~write~.
 - A *key* is a string. Its bytes are its UTF-8 encoding, and every derivation
   below takes those bytes as the password. The example keys are ASCII, so their
   bytes are the characters.
+- The =encryption-key= and the =signing-key= MUST each be at least 32 random
+  bytes, and MUST be different from each other. A human-chosen passphrase is
+  weaker than that: it MAY be used only with Argon2id, whose cost slows an
+  offline guess, and it voids the confidentiality claims below in proportion to
+  its entropy. A sealer enforces the two rules it can check — the reference
+  implementation refuses a key below 32 bytes under PBKDF2, and refuses two
+  equal keys — while opening stays permissive, so data sealed before the rule
+  still opens.
+- A *nonce* is exactly 12 bytes. Every nonce in this document is fresh random
+  bytes, and an implementation MUST refuse a GCM nonce of any other length
+  rather than pass it to the cipher.
 - Timestamps are Unix seconds in decimal ASCII, with no sign and no leading
   zeros.
 
@@ -268,8 +279,8 @@ An opener MUST:
 3. bound the Argon2id cost the body records before deriving anything, and
    refuse the envelope when that cost is above the reader's ceiling (a reader
    MUST NOT spend unbounded memory or time on a body whose tag it has not yet
-   checked; bewaking's default ceiling is 256 MiB of memory and 16 passes, and
-   it is configurable);
+   checked; bewaking's default ceiling is 64 MiB of memory and 16 passes, the
+   cost a default sealer pays, and it is configurable);
 4. derive the body key and check the tag — a failure MUST return no plaintext;
 5. only after the tag is accepted, enforce the expiry it was asked to enforce;
 6. ungarly, Base64-decode, derive the inner key and decrypt, checking the
@@ -649,7 +660,7 @@ kdf-id 2: k_outer = Argon2id(signing-key, salt, m, t, p, 32)
 #+end_src
 
 The recorded Argon2id cost MUST be bounded before it is paid. The reference
-implementation refuses a recorded memory above 256 MiB or a pass count above
+implementation refuses a recorded memory above 64 MiB or a pass count above
 16, the same ceilings it applies to a BWK3 body.
 
 The associated data covers the header and every body byte before the

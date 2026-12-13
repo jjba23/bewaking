@@ -101,9 +101,9 @@ And the one thing this cannot do:
 - *Resource bounds are enforced before the work is done.* Opening derives the
   body key from the cost the body itself records, and that derivation runs
   *before* the cipher tag can be checked, so the cost is the sender's choice. A
-  reader therefore refuses a recorded Argon2id cost above its ceiling — 256 MiB
-  and 16 passes by default, moved with =#:max-kdf-memory-kib= /
-  =#:max-kdf-iterations= (or =--max-kdf-memory-kib= /
+  reader therefore refuses a recorded Argon2id cost above its ceiling — 64 MiB
+  and 16 passes by default, the cost a default sealer pays, moved with
+  =#:max-kdf-memory-kib= / =#:max-kdf-iterations= (or =--max-kdf-memory-kib= /
   =--max-kdf-iterations=) — instead of paying it. A crafted token naming 4 GiB
   and four billion passes is refused in microseconds, with the same unspecific
   message as any other envelope that will not open, so the bound is not an
@@ -113,7 +113,9 @@ And the one thing this cannot do:
   ceiling. The same rule covers a password hash a verifier is handed:
   parameters outside what Argon2id can honour, or above =#:max-memory-kib= /
   =#:max-iterations=, make it an unverifiable hash rather than an error or an
-  allocation.
+  allocation; the password module keeps its own, wider ceiling (256 MiB, see
+  [[file:passwords.org][Passwords]]) because a login is a rarer event than a
+  request.
 - *An input that cannot be a header is refused.* The key id is part of the
   authenticated header, so it is checked before it is used: a dot, whitespace or
   a control character is refused, and a reader never writes a label it could not
@@ -237,9 +239,15 @@ and none of them has to be protected. A key does.
 :END:
 
 The keys are ordinary strings, so nothing forces them to be strong, which is one
-of the few ways to break the scheme without breaking the code. A good key is at
-least 32 bytes from a cryptographically strong source. =keygen= draws exactly
-that, and writes it where only you can read it:
+of the few ways to break the scheme without breaking the code. A good key is
+*32 random bytes* from a cryptographically strong source, and the specification
+says so normatively: both keys MUST be that strong, MUST differ from each other,
+and a passphrase is only acceptable with Argon2id, which slows a guess without
+adding entropy. Sealing enforces the rules it can check — a key below 32 bytes
+under PBKDF2, or one key used for both layers, is refused with an error before
+anything is sealed — so a deployment cannot quietly ship the mistake. Opening
+stays permissive, so data sealed before the rule still opens. =keygen= draws 32
+random bytes and writes them where only you can read them:
 
 #+begin_src shell
 ./bin/bewaking keygen --out ./encryption.key
@@ -289,6 +297,23 @@ attacker]]).
 - Do not log keys, and do not log tokens either; a token is a bearer credential.
   The exception is the envelope *header*, which ~envelope-metadata~ reads without
   any key and which carries only the key id and timestamps.
+
+Two notes on key material in memory, because neither is invisible and both are
+deliberate:
+
+- The library keeps a small *derived-key cache*, at most 128 entries, so a token
+  opened on every request does not pay its PBKDF2 (or Argon2id) derivation
+  again. An entry is keyed on a SHA-256 of the derivation's inputs, is never
+  shared for different inputs, and is overwritten with zeros when it is evicted
+  or when ~clear-kdf-cache!~ is called; ~kdf-cache-statistics~ reports the size
+  and the hit count. Call ~clear-kdf-cache!~ when you retire a key. The cache
+  holds derived keys, never the keys themselves, and a process that is already
+  holding both master keys in Guile strings does not become more exposed by it.
+- The keys, the plaintext and every derived key are ordinary Guile values while
+  the call runs. Guile cannot promise a string is wiped when it is no longer
+  referenced, so treat a core dump or a swap file as holding them: keep the
+  process's memory as uninteresting as its disk, and do not leave a failing
+  process's core world-readable.
 
 ** Plan for rotation, and for compromise
 :PROPERTIES:
@@ -394,15 +419,22 @@ what that buys them, and what it does not.
 - *A chosen key-derivation cost, up to the reader's ceiling.* The Argon2id
   parameters travel inside the sealed body, so a crafted body can name an
   expensive derivation and make the receiver spend that work before the tag is
-  checked. Opening therefore has a ceiling of its own — 256 MiB of memory and 16
-  passes by default — enforced before anything is allocated; a deployment that
-  seals above it raises the ceiling deliberately with =#:max-kdf-memory-kib= /
-  =#:max-kdf-iterations=, or the =--max-kdf-*= command-line options. The default
-  PBKDF2 cost is fixed at 10 000 iterations, so data sealed with the default is
-  not affected at all. What remains is honest residue: a body inside the ceiling
-  still costs up to the ceiling before it is refused, and the default 64 MiB
-  with three passes is around 0.1 s. A deployment that never opens untrusted
-  tokens can ignore all of this.
+  checked. Opening therefore has a ceiling of its own — 64 MiB of memory and 16
+  passes by default, the cost a default sealer pays — enforced before anything
+  is allocated; a deployment that seals above it raises the ceiling deliberately
+  with =#:max-kdf-memory-kib= / =#:max-kdf-iterations=, or the =--max-kdf-*=
+  command-line options. The default PBKDF2 cost is fixed at 10 000 iterations,
+  so data sealed with the default is not affected. What remains is honest
+  residue: a body inside the ceiling still costs up to the ceiling before it is
+  refused, and the default 64 MiB with three passes is around 0.1 s. A
+  deployment that never opens untrusted tokens can ignore all of this.
+- *A bearer credential costs the same work on every attempt.* A BWK5-HYB
+  envelope forces an ML-KEM-768 decapsulation before the tag can be checked, and
+  a BWK5-SYM one pays the recorded derivation. Neither is free, and both are
+  paid for data that may be forged, so rate-limit at the layer that accepts the
+  token: a reverse proxy limit, a per-account counter, or a queue with a bounded
+  worker pool. The library cannot do it for you, because it has no account
+  model and no clock of its own.
 - *Which key ids exist: closed.* Every "we could not open this" cause returns the
   same error, and an unresolvable key id is opened against a placeholder key
   instead of being abandoned early, so the refusal does not differ in message or

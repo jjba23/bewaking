@@ -1,5 +1,5 @@
 #+title: Bewaking benchmark
-#+date: 2026-12-09
+#+date: 2026-12-13
 #+options: toc:nil
 
 * Environment
@@ -19,27 +19,33 @@ three warm-up calls. The median is the number to quote.
 * Results
 | Operation | Payload | Min (ms) | Median (ms) | Mean (ms) | Runs |
 |-----------+---------+----------+-------------+-----------+------|
-| seal BWK5-SYM | 0 B | 3.505 | 3.673 | 3.865 | 200 |
-| open BWK5-SYM | 0 B | 3.500 | 3.652 | 3.738 | 200 |
-| seal BWK5-SYM | 256 B | 3.567 | 3.664 | 3.857 | 200 |
-| open BWK5-SYM | 256 B | 3.544 | 3.655 | 3.806 | 200 |
-| seal BWK5-SYM | 1 KiB | 3.633 | 3.736 | 3.903 | 100 |
-| open BWK5-SYM | 1 KiB | 3.614 | 3.704 | 3.822 | 100 |
-| seal BWK5-SYM | 1 MiB | 111.890 | 116.851 | 116.565 | 10 |
-| open BWK5-SYM | 1 MiB | 138.789 | 158.574 | 180.074 | 10 |
-| seal BWK5-SYM (Argon2id, 8 MiB) | 256 B | 6.928 | 7.730 | 7.844 | 20 |
-| open BWK5-SYM (Argon2id, 8 MiB) | 256 B | 6.475 | 6.935 | 7.081 | 20 |
-| seal BWK5-HYB | 0 B | 0.437 | 0.534 | 0.983 | 100 |
-| open BWK5-HYB | 0 B | 0.271 | 0.322 | 0.362 | 100 |
-| seal BWK5-HYB | 256 B | 0.510 | 1.959 | 2.003 | 100 |
-| open BWK5-HYB | 256 B | 0.305 | 0.357 | 0.583 | 100 |
-| seal BWK5-HYB | 1 KiB | 0.578 | 0.820 | 0.816 | 50 |
-| open BWK5-HYB | 1 KiB | 0.398 | 0.544 | 0.583 | 50 |
-| generate-token (BWK5-SYM) | small | 3.767 | 4.151 | 4.499 | 200 |
-| decrypt-token (BWK5-SYM) | small | 3.786 | 4.534 | 4.721 | 200 |
-| hybrid key pair (X25519 + ML-KEM-768) | - | 3.254 | 3.309 | 3.315 | 20 |
-| ML-KEM-768 key pair | - | 3.076 | 3.141 | 3.208 | 20 |
-| X25519 key pair | - | 0.136 | 0.145 | 0.146 | 50 |
+| seal BWK5-SYM | 0 B | 4.523 | 4.773 | 4.985 | 200 |
+| open BWK5-SYM (first open) | 0 B | 4.453 | 4.671 | 4.719 | 200 |
+| open BWK5-SYM (warm cache) | 0 B | 0.037 | 0.041 | 0.049 | 200 |
+| seal BWK5-SYM | 256 B | 4.509 | 4.699 | 4.778 | 200 |
+| open BWK5-SYM (first open) | 256 B | 4.498 | 4.677 | 4.768 | 200 |
+| open BWK5-SYM (warm cache) | 256 B | 0.081 | 0.086 | 0.133 | 200 |
+| seal BWK5-SYM | 1 KiB | 4.645 | 4.768 | 4.837 | 100 |
+| open BWK5-SYM (first open) | 1 KiB | 4.599 | 4.784 | 4.851 | 100 |
+| open BWK5-SYM (warm cache) | 1 KiB | 0.204 | 0.211 | 0.244 | 100 |
+| seal BWK5-SYM | 1 MiB | 132.512 | 142.569 | 141.578 | 10 |
+| open BWK5-SYM (first open) | 1 MiB | 170.748 | 172.573 | 174.926 | 10 |
+| open BWK5-SYM (warm cache) | 1 MiB | 165.562 | 169.528 | 169.708 | 10 |
+| seal BWK5-SYM (Argon2id, 8 MiB) | 256 B | 7.253 | 7.590 | 7.635 | 20 |
+| open BWK5-SYM (Argon2id, 8 MiB, first open) | 256 B | 7.285 | 7.665 | 7.656 | 20 |
+| open BWK5-SYM (Argon2id, 8 MiB, warm cache) | 256 B | 0.104 | 0.109 | 0.111 | 20 |
+| seal BWK5-HYB | 0 B | 0.544 | 0.569 | 0.619 | 100 |
+| open BWK5-HYB | 0 B | 0.335 | 0.346 | 0.378 | 100 |
+| seal BWK5-HYB | 256 B | 0.577 | 0.596 | 0.671 | 100 |
+| open BWK5-HYB | 256 B | 0.361 | 0.375 | 0.438 | 100 |
+| seal BWK5-HYB | 1 KiB | 0.676 | 0.705 | 0.888 | 50 |
+| open BWK5-HYB | 1 KiB | 0.454 | 0.467 | 0.518 | 50 |
+| generate-token (BWK5-SYM) | small | 4.664 | 5.076 | 5.249 | 200 |
+| decrypt-token (BWK5-SYM, first open) | small | 4.737 | 4.998 | 5.124 | 200 |
+| decrypt-token (BWK5-SYM, warm cache) | small | 0.133 | 0.139 | 0.179 | 200 |
+| hybrid key pair (X25519 + ML-KEM-768) | - | 3.841 | 3.923 | 3.941 | 20 |
+| ML-KEM-768 key pair | - | 3.693 | 3.739 | 3.742 | 20 |
+| X25519 key pair | - | 0.164 | 0.168 | 0.169 | 50 |
 
 * What this does not measure
 The benchmark covers the library calls a request or a file operation
@@ -47,3 +53,9 @@ makes. It does not measure a process, a database, a network round
 trip or the CLI's startup, and a 1 MiB hybrid envelope is left out
 because the KEM material dominates it: the design's 1 MiB case is a
 round-trip test, not a timing one.
+
+An open row marked "first open" clears the derived-key cache before
+every call, so it pays both key derivations; a "warm cache" row is
+the same token opened again, which is what a session cookie does on
+every request after the first. Sealing draws a fresh salt each time,
+so it never hits the cache.

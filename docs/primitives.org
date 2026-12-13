@@ -125,6 +125,8 @@ process, so there is no subprocess to spawn, no shell to quote against, and no
 | ~pbkdf2-sha256~                   | =password=, =salt=, =length=, =#:iterations=                                                                          | the derived bytes as a bytevector                           |
 | ~argon2id-derive~                 | =password=, =salt=, =length=, =#:memory-kib=, =#:iterations=, =#:parallelism=                                         | the derived bytes as a bytevector                           |
 | ~derive-key-material~             | =kdf=, =password=, =salt=, =length=                                                                                   | the derived bytes, for any KDF in ~kdf-spec~                |
+| ~clear-kdf-cache!~                | -                                                                                                                     | drops and zeroes the derived-key cache                      |
+| ~kdf-cache-statistics~            | -                                                                                                                     | =((capacity . n) (entries . n) (hits . n) (misses . n))=     |
 | ~kdf-encrypt~ / ~kdf-decrypt~     | =plaintext=, =key=, =#:kdf=, =#:salt=                                                                                 | the self-describing CBC blob / the plaintext                |
 | ~gcm-encrypt~ / ~gcm-decrypt~     | =plaintext=, =key=, =#:kdf=, =#:salt=, =#:nonce=, =#:associated-data= (decrypt: =sealed=, =key=, =#:associated-data=) | the Base16 authenticated payload / the plaintext bytevector |
 | ~base16->bytes~                   | a hexadecimal string                                                                                                  | the decoded bytevector                                      |
@@ -147,6 +149,19 @@ encodings are plain Scheme, and the three garbling stages live here too, so both
 envelope versions compose them without depending on each other. The garbles are
 length-preserving permutations and nothing more: see
 [[file:bwk5.org::#layered-garbling][Layered garbling]].
+
+A key derivation is deliberately expensive, and opening a session token happens
+on every request, so ~derive-key-material~ and ~derive-key-and-iv~ keep their
+last 128 results in a process-wide cache keyed on a SHA-256 of the derivation's
+inputs: the KDF, its parameters, the salt, the key and the length. A hit returns
+exactly the bytes the derivation would, and the second open of one token skips
+its PBKDF2 or Argon2id work entirely. The cache is bounded, an evicted entry is
+overwritten with zeros, and ~clear-kdf-cache!~ drops and zeroes all of them.
+~kdf-cache-statistics~ reports ~capacity~, ~entries~, ~hits~ and ~misses~. The
+password module does not use this cache: a stored hash is verified once, and
+keeping a password-derived key in a process-wide table is not a trade worth
+making. See [[file:security.org::#keep-them-secret-and-distinct][Keep them
+secret and distinct]].
 
 #+begin_src scheme
 (use-modules (bewaking crypto))

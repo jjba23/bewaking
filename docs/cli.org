@@ -169,8 +169,8 @@ validity windows so a rotation schedule is enforced:
 
 #+begin_src shell
 # ./keyring.scm
-# (("2026a" (encryption-key . "e1") (signing-key . "s1"))
-#  ("2025b" (encryption-key . "e0") (signing-key . "s0")
+# (("2026a" (encryption-key . "2b7e151628aed2a6abf7158809cf4f3c") (signing-key . "09cf4f3c2b7e151628aed2a6abf71588"))
+#  ("2025b" (encryption-key . "0f1e2d3c4b5a69788796a5b4c3d2e1f0") (signing-key . "f0e1d2c3b4a5968778695a4b3c2d1e0f")
 #           (not-after . 1790000000)))
 
 TOKEN=$(./bin/bewaking token generate --owner-id o1 --keyring ./keyring.scm \
@@ -235,12 +235,12 @@ and no key material, so the CLI cannot be used to enumerate a keyring. See
 Opening also bounds what the sealed data may cost it. A body sealed with
 ~--kdf argon2id~ records its own memory and pass count, and that derivation runs
 before the cipher tag can be checked, so a crafted token would otherwise choose
-the work the receiver does. The ceiling is 256 MiB and 16 passes by default,
-and can be moved:
+the work the receiver does. The ceiling is 64 MiB and 16 passes by default — the
+cost a default sealer pays — and can be moved:
 
 #+begin_src shell
 ./bin/bewaking token decrypt --token "$TOKEN" \
-  --max-kdf-memory-kib 262144 --max-kdf-iterations 16 \
+  --max-kdf-memory-kib 65536 --max-kdf-iterations 16 \
   --encryption-key-file ./encryption.key --signing-key-file ./signing.key
 #+end_src
 

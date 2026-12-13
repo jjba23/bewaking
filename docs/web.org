@@ -252,8 +252,8 @@ longest-lived token sealed with it has expired:
 
 #+begin_src scheme
 (define keyring
-  '(("2026a" (encryption-key . "e1") (signing-key . "s1"))
-    ("2025b" (encryption-key . "e0") (signing-key . "s0"))))
+  '(("2026a" (encryption-key . "2b7e151628aed2a6abf7158809cf4f3c") (signing-key . "09cf4f3c2b7e151628aed2a6abf71588"))
+    ("2025b" (encryption-key . "0f1e2d3c4b5a69788796a5b4c3d2e1f0") (signing-key . "f0e1d2c3b4a5968778695a4b3c2d1e0f"))))
 
 ;; New logins are sealed with the current key ...
 (generate-token #:keyring keyring #:key-id "2026a"

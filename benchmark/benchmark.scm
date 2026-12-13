@@ -141,7 +141,16 @@
                (seal-envelope #:plaintext payload
                               #:encryption-key encryption-key
                               #:signing-key signing-key)))
-    (measure "open BWK5-SYM" label runs
+    ;; The first open pays both key derivations; every later open of the same
+    ;; token is answered by the derived-key cache, which is what a session
+    ;; cookie hits on every request after the first.
+    (measure "open BWK5-SYM (first open)" label runs
+             (lambda ()
+               (clear-kdf-cache!)
+               (open-envelope #:sealed sealed
+                              #:encryption-key encryption-key
+                              #:signing-key signing-key)))
+    (measure "open BWK5-SYM (warm cache)" label runs
              (lambda ()
                (open-envelope #:sealed sealed
                               #:encryption-key encryption-key
@@ -171,7 +180,13 @@
                               #:encryption-key encryption-key
                               #:signing-key signing-key
                               #:kdf cheap-argon2id)))
-    (measure "open BWK5-SYM (Argon2id, 8 MiB)" "256 B" runs
+    (measure "open BWK5-SYM (Argon2id, 8 MiB, first open)" "256 B" runs
+             (lambda ()
+               (clear-kdf-cache!)
+               (open-envelope #:sealed sealed
+                              #:encryption-key encryption-key
+                              #:signing-key signing-key)))
+    (measure "open BWK5-SYM (Argon2id, 8 MiB, warm cache)" "256 B" runs
              (lambda ()
                (open-envelope #:sealed sealed
                               #:encryption-key encryption-key
@@ -192,7 +207,13 @@
                (generate-token #:encryption-key encryption-key
                                #:signing-key signing-key
                                #:get-owner-details owner-details)))
-    (measure "decrypt-token (BWK5-SYM)" "small" runs
+    (measure "decrypt-token (BWK5-SYM, first open)" "small" runs
+             (lambda ()
+               (clear-kdf-cache!)
+               (decrypt-token #:token token
+                              #:encryption-key encryption-key
+                              #:signing-key signing-key)))
+    (measure "decrypt-token (BWK5-SYM, warm cache)" "small" runs
              (lambda ()
                (decrypt-token #:token token
                               #:encryption-key encryption-key
@@ -234,4 +255,9 @@
 (format #t "makes. It does not measure a process, a database, a network round~%")
 (format #t "trip or the CLI's startup, and a 1 MiB hybrid envelope is left out~%")
 (format #t "because the KEM material dominates it: the design's 1 MiB case is a~%")
-(format #t "round-trip test, not a timing one.~%")
+(format #t "round-trip test, not a timing one.~%~%")
+(format #t "An open row marked \"first open\" clears the derived-key cache before~%")
+(format #t "every call, so it pays both key derivations; a \"warm cache\" row is~%")
+(format #t "the same token opened again, which is what a session cookie does on~%")
+(format #t "every request after the first. Sealing draws a fresh salt each time,~%")
+(format #t "so it never hits the cache.~%")
