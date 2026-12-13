@@ -1088,6 +1088,27 @@
                                          (make-bytevector 16 1) 32 derive)
                  (assert-equal #:expect 5 #:got calls
                                #:name "each distinct input pays for its own derivation")))
+         (test "a key and a salt cannot collide across the boundary"
+               ;; The cache index must name the split between the key and the
+               ;; salt, not only their bytes: PBKDF2 derives with an 8-byte
+               ;; salt for the inner seal and a 16-byte one for the outer, so
+               ;; "a-key" + "ABCDEFGH12345678" and "a-keyABCDEFGH" + "12345678"
+               ;; would otherwise be one index and one entry.
+               (let* ((cache (make-vector 8 #f))
+                      (short-key "a-key")
+                      (long-key "a-keyABCDEFGH")
+                      (short-salt (string->utf8 "12345678"))
+                      (long-salt (string->utf8 "ABCDEFGH12345678"))
+                      (calls 0)
+                      (derive (lambda ()
+                                (set! calls (+ calls 1))
+                                (make-bytevector 32 calls))))
+                 (cached-derivation-with cache pbkdf2-cache-spec long-key
+                                         short-salt 32 derive)
+                 (cached-derivation-with cache pbkdf2-cache-spec short-key
+                                         long-salt 32 derive)
+                 (assert-equal #:expect 2 #:got calls
+                               #:name "the two derivations are two entries")))
          (test "a returned result is a copy, so a caller cannot alter the entry"
                (let* ((cache (make-vector 8 #f))
                       (salt (make-bytevector 8 1))

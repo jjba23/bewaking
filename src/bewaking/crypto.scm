@@ -1811,7 +1811,9 @@
 ;; salt, the same 10 000 PBKDF2 iterations, again and again. `derive-key-and-iv'
 ;; and `derive-key-material' therefore keep their last results in a small
 ;; fixed-size cache, keyed on the derivation's inputs: a SHA-256 over the KDF,
-;; its parameters, the salt, the key and the requested length.
+;; its parameters, the requested length, the key's length, the key and the salt.
+;; The key's length is part of the index so that bytes cannot be moved across
+;; the key/salt boundary to make two derivations share one entry.
 ;;
 ;; The cache is bounded, so an attacker cannot grow it; an evicted entry is
 ;; zeroed, so old key material does not linger; and `clear-kdf-cache!' drops
@@ -1865,12 +1867,20 @@
 
 (define (kdf-cache-digest spec key salt length)
   "Return the 32-byte cache index for deriving @var{length} bytes from
-   @var{key} and @var{salt} under @var{spec}."
-  (sha256-bytes
-   (bytes-concatenate (kdf-cache-tag spec)
-                      (unsigned-integer->u32-bytes length)
-                      (string->utf8 key)
-                      salt)))
+   @var{key} and @var{salt} under @var{spec}.
+
+   The key's length is part of the index. The derivations do not all use one
+   salt length -- PBKDF2 has an 8-byte salt in the inner seal and a 16-byte one
+   outside -- so without it, bytes moved across the key/salt boundary would
+   name one entry for two different derivations."
+  (let ((key-bytes (string->utf8 key)))
+    (sha256-bytes
+     (bytes-concatenate (kdf-cache-tag spec)
+                        (unsigned-integer->u32-bytes length)
+                        (unsigned-integer->u32-bytes
+                         (bytevector-length key-bytes))
+                        key-bytes
+                        salt))))
 
 (define (kdf-cache-slot cache digest)
   "Return the slot of @var{cache} that @var{digest} belongs in."

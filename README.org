@@ -104,7 +104,7 @@ in a public issue: [[file:SECURITY.md][SECURITY.md]].
 :END:
 
 #+begin_src shell
-# The canonical implementation's suite: 11 files, 71 suites, 248 tests.
+# The canonical implementation's suite: 11 files, 71 suites, 249 tests.
 maak test
 
 # Two readers written from the specification, sharing no code.
