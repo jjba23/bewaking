@@ -953,6 +953,13 @@
                (assert-true (refused-with-message?
                              (lambda ()
                                (gcm-decrypt
+                                (crafted-argon2id-payload 65537 1 1)
+                                encryption-key))
+                             "this reader accepts")
+                            #:name "the default ceiling is the 64 MiB a sealer uses, so one KiB more is refused")
+               (assert-true (refused-with-message?
+                             (lambda ()
+                               (gcm-decrypt
                                 (crafted-argon2id-payload 65536 1 1)
                                 encryption-key #:max-memory-kib 1024))
                              "this reader accepts")
@@ -971,6 +978,161 @@
                                 encryption-key #:max-memory-kib 8192))
                              "GCM authentication failed")
                             #:name "a cost at the caller's own ceiling is still derived"))))
+
+(define gcm-raw-key
+  (make-bytevector 32 5))
+
+(define gcm-nonce-hygiene-suite
+  (suite "GCM nonce hygiene"
+         (test "a nonce must be 12 bytes, in both directions"
+               ;; AES-GCM accepts any IV length libgcrypt allows and derives
+               ;; J0 for it, so a short nonce is a legal cipher call with a
+               ;; much smaller space. The primitive refuses anything but the
+               ;; one size the format defines, before the cipher runs.
+               (let* ((plaintext (string->utf8 gcm-plaintext))
+                      (sealed (aes-256-gcm-encrypt gcm-raw-key gcm-nonce
+                                                   plaintext #f))
+                      (eight (make-bytevector 8 1))
+                      (thirteen (make-bytevector 13 1)))
+                 (assert-equal #:expect gcm-plaintext
+                               #:got (utf8->string
+                                      (aes-256-gcm-decrypt gcm-raw-key gcm-nonce
+                                                           sealed #f))
+                               #:name "the 12-byte nonce seals and opens")
+                 (assert-true (refused-with-message?
+                               (lambda ()
+                                 (aes-256-gcm-encrypt gcm-raw-key eight
+                                                      plaintext #f))
+                               "nonce")
+                              #:name "an 8-byte nonce is refused when sealing")
+                 (assert-true (refused-with-message?
+                               (lambda ()
+                                 (aes-256-gcm-encrypt gcm-raw-key thirteen
+                                                      plaintext #f))
+                               "nonce")
+                              #:name "a 13-byte nonce is refused when sealing")
+                 (assert-true (refused-with-message?
+                               (lambda ()
+                                 (aes-256-gcm-decrypt gcm-raw-key eight
+                                                      sealed #f))
+                               "nonce")
+                              #:name "an 8-byte nonce is refused when opening")
+                 (assert-true (refused-with-message?
+                               (lambda ()
+                                 (aes-256-gcm-decrypt gcm-raw-key
+                                                      (make-bytevector 0 0)
+                                                      sealed #f))
+                               "nonce")
+                              #:name "an empty nonce is refused when opening")))
+         (test "a wrong-size nonce is refused by the raw sealer too"
+               (assert-true (refused-with-message?
+                             (lambda ()
+                               (gcm-seal-raw (string->utf8 gcm-plaintext)
+                                             encryption-key
+                                             #:nonce (make-bytevector 8 1)))
+                             "nonce")
+                            #:name "gcm-seal-raw keeps its own nonce check"))))
+
+;; The cache's own bookkeeping is tested against a cache vector the test
+;; supplies, because the process-wide one is shared with every other suite in
+;; this file and the runner runs them concurrently. A local cache makes the
+;; hit/miss behaviour exact; the public derivations are then checked for the
+;; only thing a caller can see, which is that a cache never changes the bytes.
+(define cached-derivation-with
+  (@@ (bewaking crypto) cached-derivation-with))
+
+(define kdf-cache-store!
+  (@@ (bewaking crypto) kdf-cache-store!))
+
+(define kdf-cache-entry
+  (@@ (bewaking crypto) kdf-cache-entry))
+
+(define pbkdf2-cache-spec
+  '((kdf . pbkdf2) (iterations . 10000)))
+
+(define kdf-cache-suite
+  (suite "Derived-key cache"
+         (test "a repeated derivation calls the KDF once"
+               (let* ((cache (make-vector 8 #f))
+                      (salt (make-bytevector 8 1))
+                      (calls 0)
+                      (derive (lambda ()
+                                (set! calls (+ calls 1))
+                                (make-bytevector 32 calls))))
+                 (cached-derivation-with cache pbkdf2-cache-spec "a-key" salt
+                                         32 derive)
+                 (cached-derivation-with cache pbkdf2-cache-spec "a-key" salt
+                                         32 derive)
+                 (assert-equal #:expect 1 #:got calls
+                               #:name "the second call is answered from the cache")))
+         (test "a different key, salt, length or derivation is not reused"
+               (let* ((cache (make-vector 64 #f))
+                      (salt (make-bytevector 8 1))
+                      (argon2id-spec (list (cons 'kdf 'argon2id)
+                                           (cons 'memory-kib 8192)
+                                           (cons 'iterations 1)
+                                           (cons 'parallelism 1)))
+                      (calls 0)
+                      (derive (lambda ()
+                                (set! calls (+ calls 1))
+                                (make-bytevector 32 calls))))
+                 (cached-derivation-with cache pbkdf2-cache-spec "a-key" salt
+                                         32 derive)
+                 (cached-derivation-with cache pbkdf2-cache-spec "another-key"
+                                         salt 32 derive)
+                 (cached-derivation-with cache pbkdf2-cache-spec "a-key"
+                                         (make-bytevector 8 2) 32 derive)
+                 (cached-derivation-with cache pbkdf2-cache-spec "a-key" salt
+                                         48 derive)
+                 (cached-derivation-with cache argon2id-spec "a-key"
+                                         (make-bytevector 16 1) 32 derive)
+                 (assert-equal #:expect 5 #:got calls
+                               #:name "each distinct input pays for its own derivation")))
+         (test "a returned result is a copy, so a caller cannot alter the entry"
+               (let* ((cache (make-vector 8 #f))
+                      (salt (make-bytevector 8 1))
+                      (derive (lambda () (make-bytevector 32 7)))
+                      (first (cached-derivation-with cache pbkdf2-cache-spec
+                                                     "a-key" salt 32 derive))
+                      (second (cached-derivation-with cache pbkdf2-cache-spec
+                                                      "a-key" salt 32 derive)))
+                 (bytevector-u8-set! first 0 99)
+                 (assert-equal #:expect 7 #:got (bytevector-u8-ref second 0)
+                               #:name "altering one answer does not alter the cache")))
+         (test "an evicted entry is zeroed in place"
+               ;; A one-slot cache evicts on every store, whatever the digest,
+               ;; which is the one way to reach the eviction path on purpose.
+               (let* ((cache (make-vector 1 #f))
+                      (digest-a (make-bytevector 32 0))
+                      (digest-b (make-bytevector 32 1)))
+                 (kdf-cache-store! cache digest-a (make-bytevector 32 7))
+                 (let ((stored (kdf-cache-entry cache digest-a)))
+                   (assert-equal #:expect 7 #:got (bytevector-u8-ref stored 0)
+                                 #:name "the entry holds the material")
+                   (kdf-cache-store! cache digest-b (make-bytevector 32 9))
+                   (assert-true (equal? stored (make-bytevector 32 0))
+                                #:name "the evicted material is overwritten with zeros"))))
+         (test "the public statistics describe a bounded cache"
+               (let ((statistics (kdf-cache-statistics)))
+                 (assert-equal #:expect 128 #:got (assoc-ref statistics 'capacity)
+                               #:name "the cache has a fixed capacity")
+                 (assert-true (and (integer? (assoc-ref statistics 'entries))
+                                   (<= 0 (assoc-ref statistics 'entries))
+                                   (<= (assoc-ref statistics 'entries) 128))
+                              #:name "the entry count stays within capacity")
+                 (assert-true (integer? (assoc-ref statistics 'hits))
+                              #:name "hits are counted")
+                 (assert-true (integer? (assoc-ref statistics 'misses))
+                              #:name "misses are counted")))
+         (test "the cache does not change the bytes a seal produces"
+               (clear-kdf-cache!)
+               (assert-equal #:expect gcm-pbkdf2-payload
+                             #:got (sealed-authenticated-payload 'pbkdf2)
+                             #:name "a cold cache seals the reference payload")
+               (assert-equal #:expect gcm-pbkdf2-payload
+                             #:got (sealed-authenticated-payload 'pbkdf2)
+                             #:name "a warm cache seals the same bytes"))))
+
 
 (define constant-time-suite
   (suite "Constant-time comparison"
@@ -1310,5 +1472,6 @@
                openssl-compatibility-suite
                kdf-material-suite randomness-suite byte-encoding-suite
                gcm-hygiene-suite constant-time-suite salt-length-suite
+               gcm-nonce-hygiene-suite kdf-cache-suite
                condition-message-suite format-constants-suite
                error-handler-suite bwk5-primitives-suite))

@@ -458,12 +458,12 @@
 ;; cause therefore has to produce one identical answer.
 
 (define atomic-keyring
-  '( ("2026a" (encryption-key . "enc-2026a-a")
-               (signing-key . "sig-2026a-a"))))
+  '( ("2026a" (encryption-key . "fixture-encryption-key-2026a-a-0000000001")
+               (signing-key . "fixture-signing-key-2026a-a-0000000001"))))
 
 (define (keyring-with-window extra)
-  `(("2026a" (encryption-key . "enc-2026a-a")
-             (signing-key . "sig-2026a-a")
+  `(("2026a" (encryption-key . "fixture-encryption-key-2026a-a-0000000001")
+             (signing-key . "fixture-signing-key-2026a-a-0000000001")
              ,@extra)))
 
 (define (keyring-sealed-object)
@@ -653,15 +653,15 @@
                          #:signing-key some-valid-signing-key))))
 
 (define (keyring-rotation-works?)
-  (let* ((keyring '(("2026a" (encryption-key . "enc-2026a")
-                             (signing-key . "sig-2026a"))
-                    ("2025b" (encryption-key . "enc-2025b")
-                             (signing-key . "sig-2025b"))))
+  (let* ((keyring '(("2026a" (encryption-key . "fixture-encryption-key-2026a-0000000001")
+                             (signing-key . "fixture-signing-key-2026a-0000000001"))
+                    ("2025b" (encryption-key . "fixture-encryption-key-2025b-0000000001")
+                             (signing-key . "fixture-signing-key-2025b-0000000001"))))
          (sealed (encrypt-object #:payload '((v . new))
                                  #:keyring keyring
                                  #:key-id "2026a"))
-         (other-keyring '(("2025b" (encryption-key . "enc-2025b")
-                                   (signing-key . "sig-2025b")))))
+         (other-keyring '(("2025b" (encryption-key . "fixture-encryption-key-2025b-0000000001")
+                                   (signing-key . "fixture-signing-key-2025b-0000000001")))))
     (and (and (string-contains sealed "BWK5.2026a.") #t)
          (equal? (decrypt-object #:object sealed #:keyring keyring) '((v . new)))
          (not (decrypt-object #:object sealed #:keyring other-keyring))
@@ -880,7 +880,7 @@
                              #:name "the refusal does not name the key id it could not resolve")
                (assert-false (string-contains (unknown-key-id-refusal) "2026a")
                              #:name "and it does not name a configured key id either")
-               (assert-false (string-contains (unknown-key-id-refusal) "enc-2026a-a")
+               (assert-false (string-contains (unknown-key-id-refusal) "fixture-encryption-key-2026a-a-0000000001")
                              #:name "nor does it carry any key material")
                ;; Expiry stays the one exception: it is only reached once the tag
                ;; has proved the envelope genuine.
@@ -931,8 +931,8 @@
 ;; The keys are distinctive strings rather than UUIDs so that a test failure
 ;; cannot be blamed on a key being the one from the fixtures above.
 (define (rotation-keyring extra)
-  `(("2026a" (encryption-key . "enc-2026a")
-             (signing-key . "sig-2026a")
+  `(("2026a" (encryption-key . "fixture-encryption-key-2026a-0000000001")
+             (signing-key . "fixture-signing-key-2026a-0000000001")
              ,@extra)))
 
 (define (key-with-window-works?)

@@ -226,14 +226,14 @@
 ;; ====== 4. Keys, rotation and revocation ======
 
 (define current-keyring
-  '(("2026a" (encryption-key . "enc-2026a") (signing-key . "sig-2026a"))
-    ("2025b" (encryption-key . "enc-2025b") (signing-key . "sig-2025b"))))
+  '(("2026a" (encryption-key . "fixture-encryption-key-2026a-0000000001") (signing-key . "fixture-signing-key-2026a-0000000001"))
+    ("2025b" (encryption-key . "fixture-encryption-key-2025b-0000000001") (signing-key . "fixture-signing-key-2025b-0000000001"))))
 
 ;; The keyring after `2025b' has been retired: the `not-after' window is how the
 ;; README says "log everyone out now".
 (define retired-keyring
-  '(("2026a" (encryption-key . "enc-2026a") (signing-key . "sig-2026a"))
-    ("2025b" (encryption-key . "enc-2025b") (signing-key . "sig-2025b")
+  '(("2026a" (encryption-key . "fixture-encryption-key-2026a-0000000001") (signing-key . "fixture-signing-key-2026a-0000000001"))
+    ("2025b" (encryption-key . "fixture-encryption-key-2025b-0000000001") (signing-key . "fixture-signing-key-2025b-0000000001")
              (not-after . 1000))))
 
 (define (keyring-session key-id)

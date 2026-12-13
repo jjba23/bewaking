@@ -60,6 +60,11 @@
          (lambda () (thunk) #f)
          (lambda (key . args) (condition-message key args))))
 
+(define (refusal-mentions? thunk needle)
+  "Return #t when @var{thunk} raises a message that contains @var{needle}."
+  (let ((message (refusal-message thunk)))
+    (and message (string-contains message needle) #t)))
+
 (define* (sealed payload #:key (kdf 'pbkdf2) (key-id "2026a")
                         expires-at)
   "Seal @var{payload} into a BWK5-SYM envelope."
@@ -179,6 +184,20 @@
                                                          "=")))
                               #:name "the body is unpadded Base64url")))
 
+         (test "each seal draws a fresh salt and a fresh nonce"
+               ;; AES-256-GCM fails catastrophically on a repeated nonce under
+               ;; one key. The key is fresh per envelope because the salt is,
+               ;; and the nonce is fresh on its own; both come from the CSPRNG.
+               ;; These offsets are the PBKDF2 layout of `pbkdf2-regions'.
+               (let* ((a (raw-body (sealed "fresh")))
+                      (b (raw-body (sealed "fresh"))))
+                 (assert-false (equal? (bytevector-slice a 2 18)
+                                       (bytevector-slice b 2 18))
+                               #:name "the two salts differ")
+                 (assert-false (equal? (bytevector-slice a 18 30)
+                                       (bytevector-slice b 18 30))
+                               #:name "the two nonces differ")))
+
          (test "the body is Base64url, not Base16"
                ;; Base16 spends two characters on every byte, Base64url four on
                ;; every three. Garbling preserves length, so comparing the body
@@ -228,6 +247,49 @@
                                   #:encryption-key "another key"
                                   #:signing-key signing-key)))
                 #:name "a wrong key and a tampered body answer the same"))
+
+         (test "sealing refuses a key pair the format calls unsafe"
+               ;; docs/wire.org says both keys MUST be at least 32 random bytes
+               ;; and MUST differ, and that a passphrase belongs with Argon2id.
+               ;; The check is at sealing, where the mistake is made; opening
+               ;; stays permissive so data sealed before the rule still opens.
+               (let ((short "a short passphrase")
+                     (passphrase "a short passphrase for argon2id"))
+                 (assert-true
+                  (refusal-mentions?
+                   (lambda ()
+                     (bwk5-sym-seal #:plaintext "x" #:key-id "none"
+                                    #:encryption-key short
+                                    #:signing-key signing-key))
+                   "encryption-key")
+                  #:name "a short encryption key is refused by name")
+                 (assert-true
+                  (refusal-mentions?
+                   (lambda ()
+                     (bwk5-sym-seal #:plaintext "x" #:key-id "none"
+                                    #:encryption-key encryption-key
+                                    #:signing-key short))
+                   "signing-key")
+                  #:name "a short signing key is refused by name")
+                 (assert-true
+                  (refusal-mentions?
+                   (lambda ()
+                     (bwk5-sym-seal #:plaintext "x" #:key-id "none"
+                                    #:encryption-key encryption-key
+                                    #:signing-key encryption-key))
+                   "different")
+                  #:name "one key for both layers is refused")
+                 (assert-equal
+                  #:expect passphrase
+                  #:got (bwk5-sym-open
+                         #:sealed (bwk5-sym-seal
+                                   #:plaintext passphrase #:key-id "none"
+                                   #:encryption-key short
+                                   #:signing-key (string-append short " signing")
+                                   #:kdf (argon2id-spec))
+                         #:encryption-key short
+                         #:signing-key (string-append short " signing"))
+                  #:name "Argon2id accepts a passphrase, as the spec says it may")))
 
          (test "the two suites do not open each other"
                (let-values (((public secret) (bwk5-hybrid-keypair)))

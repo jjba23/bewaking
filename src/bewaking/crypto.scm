@@ -44,6 +44,8 @@
             default-kdf
             default-argon2id-kdf
             derive-key-material
+            clear-kdf-cache!
+            kdf-cache-statistics
             kdf-encrypt
             kdf-decrypt
             gcm-encrypt
@@ -1394,10 +1396,29 @@
 (define gcm-tag-length
   16)
 
+;; A GCM nonce must be the same length when opening as when sealing, and 12
+;; random bytes is the one size the BWK5 format defines. libgcrypt will accept
+;; other IV lengths and derive J0 for them, so a short nonce is a legal cipher
+;; call with a much smaller space: the length is checked here, before the cipher
+;; opens, rather than left to the caller's discipline.
+(define (check-gcm-nonce nonce)
+  "Raise an error unless @var{nonce} is a @code{gcm-nonce-length}-byte
+   bytevector."
+  (unless (and (bytevector? nonce)
+               (= (bytevector-length nonce) gcm-nonce-length))
+    (error
+     (format #f
+             "bewaking: a GCM nonce must be ~a bytes, not ~a."
+             gcm-nonce-length
+             (if (bytevector? nonce)
+                 (bytevector-length nonce)
+                 "a non-bytevector")))))
+
 (define (call-with-aes-256-gcm key nonce proc)
   "Call @var{proc} with an AES-256-GCM cipher handle keyed by @var{key} and
    initialised with the 12-byte @var{nonce}, always closing the handle
    afterwards."
+  (check-gcm-nonce nonce)
   (let ((key-bytes key)
         (nonce-bytes nonce))
     (call-with-libgcrypt-handle
@@ -1545,11 +1566,13 @@
 ;; `max-argon2id-iterations' (four billion passes) on demand.
 ;;
 ;; These two bounds are what opening accepts by default, and callers that need
-;; more pass `#:max-memory-kib' / `#:max-iterations' explicitly. They match the
-;; defaults a password verifier uses, and are far above the 64 MiB and three
-;; passes bewaking seals with by default.
+;; more pass `#:max-memory-kib' / `#:max-iterations' explicitly. The memory
+;; bound is the 64 MiB bewaking itself seals with by default: a reader pays a
+;; body's recorded cost before the tag can prove the body genuine, so an
+;; untrusted body is never allowed more memory than one of ours. A deployment
+;; that seals a stronger cost raises the reader's ceiling to match.
 (define default-open-max-memory-kib
-  262144)
+  65536)
 
 (define default-open-max-iterations
   16)
@@ -1781,11 +1804,160 @@
      "gcry_kdf_derive")
     out))
 
+;; ====== Derived-key cache ======
+;;
+;; Both envelope layers derive an AES key with a deliberately expensive KDF,
+;; and a session token is opened on every request: the same token, the same
+;; salt, the same 10 000 PBKDF2 iterations, again and again. `derive-key-and-iv'
+;; and `derive-key-material' therefore keep their last results in a small
+;; fixed-size cache, keyed on the derivation's inputs: a SHA-256 over the KDF,
+;; its parameters, the salt, the key and the requested length.
+;;
+;; The cache is bounded, so an attacker cannot grow it; an evicted entry is
+;; zeroed, so old key material does not linger; and `clear-kdf-cache!' drops
+;; everything when a key is retired. It is not locked: a lock held across the
+;; derivation would serialise every fiber and Guile's mutexes are not
+;; fiber-aware. The only race it admits is an entry evicted between lookup and
+;; copy, which shows up as a failed open or an envelope nothing opens — loud,
+;; never a silent acceptance.
+;;
+;; Password hashing does not use this cache. `(bewaking password)' calls
+;; `argon2id-derive' directly, because a stored hash is verified once and
+;; keeping a password-derived key in a process-wide table is not a trade worth
+;; making.
+
+(define kdf-cache-capacity
+  128)
+
+(define kdf-cache
+  (make-vector kdf-cache-capacity #f))
+
+(define kdf-cache-hits
+  0)
+
+(define kdf-cache-misses
+  0)
+
+(define pbkdf2-cache-spec
+  (list (cons 'kdf 'pbkdf2) (cons 'iterations pbkdf2-iterations)))
+
+(define (zeroize-bytevector! bytes)
+  "Overwrite every byte of @var{bytes} with zero, and return @var{bytes}."
+  (do ((index 0 (+ index 1))) ((= index (bytevector-length bytes)) bytes)
+    (bytevector-u8-set! bytes index 0)))
+
+(define (kdf-cache-tag spec)
+  "Return the byte string that names the derivation in @var{spec}, so two
+   entries that would derive different key material cannot collide."
+  (case (assoc-ref spec 'kdf)
+    ((pbkdf2)
+     (bytes-concatenate
+      (string->utf8 "bewaking/kdf/pbkdf2/v1")
+      (unsigned-integer->u32-bytes (assoc-ref spec 'iterations))))
+    ((argon2id)
+     (bytes-concatenate
+      (string->utf8 "bewaking/kdf/argon2id/v1")
+      (unsigned-integer->u32-bytes (assoc-ref spec 'memory-kib))
+      (unsigned-integer->u32-bytes (assoc-ref spec 'iterations))
+      (unsigned-integer->u32-bytes (assoc-ref spec 'parallelism))))
+    (else
+     (error "bewaking: cannot cache a derivation that has no tag."))))
+
+(define (kdf-cache-digest spec key salt length)
+  "Return the 32-byte cache index for deriving @var{length} bytes from
+   @var{key} and @var{salt} under @var{spec}."
+  (sha256-bytes
+   (bytes-concatenate (kdf-cache-tag spec)
+                      (unsigned-integer->u32-bytes length)
+                      (string->utf8 key)
+                      salt)))
+
+(define (kdf-cache-slot cache digest)
+  "Return the slot of @var{cache} that @var{digest} belongs in."
+  (modulo (bytevector-u32-ref digest 0 (endianness big))
+          (vector-length cache)))
+
+(define (kdf-cache-entry cache digest)
+  "Return the material @var{cache} holds for @var{digest}, or #f."
+  (let ((entry (vector-ref cache (kdf-cache-slot cache digest))))
+    (and entry
+         (constant-time-equal? (car entry) digest)
+         (cdr entry))))
+
+(define (kdf-cache-store! cache digest material)
+  "Keep a copy of @var{material} in @var{cache} under @var{digest}, zeroing
+   whatever it replaces."
+  (let* ((slot (kdf-cache-slot cache digest))
+         (entry (vector-ref cache slot)))
+    (when entry
+      (zeroize-bytevector! (cdr entry)))
+    (vector-set! cache slot (cons digest (bytevector-copy material)))))
+
+(define (cached-derivation-with cache spec key salt length derive)
+  "Return the derivation for @var{spec}, @var{key}, @var{salt} and
+   @var{length} from @var{cache}, calling the thunk @var{derive} only on a miss.
+
+   The answer is always a fresh bytevector, so a caller cannot alter the entry
+   the next caller will receive. The cache is a parameter only so the tests can
+   hand in one of their own; callers use `derive-key-material'."
+  (let* ((digest (kdf-cache-digest spec key salt length))
+         (material (kdf-cache-entry cache digest)))
+    (if material
+        (begin
+          (set! kdf-cache-hits (+ kdf-cache-hits 1))
+          (bytevector-copy material))
+        (let ((derived (derive)))
+          (set! kdf-cache-misses (+ kdf-cache-misses 1))
+          (kdf-cache-store! cache digest derived)
+          (bytevector-copy derived)))))
+
+(define (cached-derivation spec key salt length derive)
+  "Return the derivation for @var{spec}, @var{key}, @var{salt} and
+   @var{length}, from the process-wide derived-key cache."
+  (cached-derivation-with kdf-cache spec key salt length derive))
+
+(define (clear-kdf-cache!)
+  "Drop every cached derivation and reset its counters.
+
+   Call this when a key is retired. An entry is keyed on the key and the salt,
+   so a rotated key never reuses an old entry, but zeroing material that is no
+   longer needed is still the right habit."
+  (do ((slot 0 (+ slot 1))) ((= slot kdf-cache-capacity))
+    (let ((entry (vector-ref kdf-cache slot)))
+      (when entry
+        (zeroize-bytevector! (cdr entry)))))
+  (vector-fill! kdf-cache #f)
+  (set! kdf-cache-hits 0)
+  (set! kdf-cache-misses 0))
+
+(define (kdf-cache-statistics)
+  "Return an alist describing the derived-key cache: @code{capacity},
+   @code{entries}, @code{hits} and @code{misses}.
+
+   A hit is a derivation answered from the cache. Watching the counts is how a
+   deployment sees that its request path reuses one token's key, and the tests
+   use them to pin the cache's bounds. The counters are process-wide and not
+   locked, so under concurrent derivations they are approximate; the material
+   is not, because an entry is only used when its full 32-byte index matches and
+   every answer is a copy."
+  (let ((entries 0))
+    (do ((slot 0 (+ slot 1))) ((= slot kdf-cache-capacity))
+      (when (vector-ref kdf-cache slot)
+        (set! entries (+ entries 1))))
+    (list (cons 'capacity kdf-cache-capacity)
+          (cons 'entries entries)
+          (cons 'hits kdf-cache-hits)
+          (cons 'misses kdf-cache-misses))))
+
 (define (derive-key-and-iv password salt)
   "Return two values: the 32-byte AES-256 key and the 16-byte CBC IV derived
    from the string @var{password} and bytevector @var{salt}, exactly as OpenSSL
    does for `openssl enc -aes256 -pbkdf2'."
-  (let ((material (pbkdf2-sha256 password salt (+ key-length iv-length))))
+  (let ((material
+         (cached-derivation
+          pbkdf2-cache-spec password salt (+ key-length iv-length)
+          (lambda ()
+            (pbkdf2-sha256 password salt (+ key-length iv-length))))))
     (values (bytevector-slice material 0 key-length)
             (bytevector-slice material key-length (+ key-length iv-length)))))
 
@@ -1793,22 +1965,29 @@
   "Derive @var{length} bytes from the string @var{password} and the bytevector
    @var{salt}, with the key-derivation function described by @var{kdf} (see
    `kdf-spec'). Raises an error for an unknown derivation or for parameters the
-   chosen derivation cannot use."
+   chosen derivation cannot use.
+
+   The result is cached; see the derived-key cache above."
+  (unless (bytevector? salt)
+    (error "bewaking: derive-key-material expects a bytevector salt."))
   (let* ((spec (kdf-spec kdf))
          (name (assoc-ref spec 'kdf)))
-    (case name
-      ((pbkdf2)
-       (pbkdf2-sha256 password salt length
-                      #:iterations (assoc-ref spec 'iterations)))
-      ((argon2id)
-       (argon2id-derive password salt length
-                        #:memory-kib (assoc-ref spec 'memory-kib)
-                        #:iterations (assoc-ref spec 'iterations)
-                        #:parallelism (assoc-ref spec 'parallelism)))
-      (else
-       (error
-        (format #f "bewaking: cannot derive key material with the '~a' key derivation."
-                name))))))
+    (cached-derivation
+     spec password salt length
+     (lambda ()
+       (case name
+         ((pbkdf2)
+          (pbkdf2-sha256 password salt length
+                         #:iterations (assoc-ref spec 'iterations)))
+         ((argon2id)
+          (argon2id-derive password salt length
+                           #:memory-kib (assoc-ref spec 'memory-kib)
+                           #:iterations (assoc-ref spec 'iterations)
+                           #:parallelism (assoc-ref spec 'parallelism)))
+         (else
+          (error
+           (format #f "bewaking: cannot derive key material with the '~a' key derivation."
+                   name))))))))
 
 ;; ====== Sealed payloads (salt, key derivation, AES-256-CBC) ======
 ;;
@@ -1870,10 +2049,8 @@
               (salt (or salt (random-bytes argon2id-salt-length))))
          (unless (= (bytevector-length salt) argon2id-salt-length)
            (error "bewaking: an Argon2id salt must be 16 bytes long."))
-         (let* ((material (argon2id-derive key salt (+ key-length iv-length)
-                                           #:memory-kib memory-kib
-                                           #:iterations iterations
-                                           #:parallelism parallelism))
+         (let* ((material (derive-key-material spec key salt
+                                               (+ key-length iv-length)))
                 (derived-key (bytevector-slice material 0 key-length))
                 (derived-iv (bytevector-slice material key-length
                                               (+ key-length iv-length))))
@@ -1933,10 +2110,12 @@
              (body (bytevector-slice raw (+ m-offset 12) length)))
         (check-open-cost memory-kib iterations max-memory-kib max-iterations)
         (validate-argon2id-parameters memory-kib iterations parallelism)
-        (let* ((material (argon2id-derive key salt (+ key-length iv-length)
-                                          #:memory-kib memory-kib
-                                          #:iterations iterations
-                                          #:parallelism parallelism))
+        (let* ((material (derive-key-material
+                          (list (cons 'kdf 'argon2id)
+                                (cons 'memory-kib memory-kib)
+                                (cons 'iterations iterations)
+                                (cons 'parallelism parallelism))
+                          key salt (+ key-length iv-length)))
                (derived-key (bytevector-slice material 0 key-length))
                (derived-iv (bytevector-slice material key-length
                                              (+ key-length iv-length))))

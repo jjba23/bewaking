@@ -426,6 +426,48 @@ on every field, and returning either #t or #f representing validity status."
                "open-envelope: the sealed data was created at ~a, older than the allowed maximum age of ~a seconds."
                created-at max-age-seconds)))))
 
+;; ====== The key rules the format states ======
+;;
+;; docs/wire.org says the encryption key and the signing key MUST each be at
+;; least 32 random bytes, MUST differ, and that a human-chosen passphrase is
+;; only for Argon2id. Randomness cannot be measured here, but the two rules that
+;; can be checked are, at the one place the mistake is made: sealing. Opening
+;; stays permissive, so data sealed before the rule still opens.
+
+(define minimum-symmetric-key-bytes
+  32)
+
+(define (key-byte-length key)
+  "Return the UTF-8 byte length of @var{key}, or #f when it is not a string."
+  (and (string? key) (bytevector-length (string->utf8 key))))
+
+(define (check-symmetric-key-pair what encryption-key signing-key kdf)
+  "Raise unless @var{encryption-key} and @var{signing-key} can carry what the
+   format claims when sealing under @var{kdf}.
+
+   Both must be non-empty strings and must differ: two layers under one secret
+   are one secret to steal. Under PBKDF2 each must be at least
+   @code{minimum-symmetric-key-bytes} bytes, because that derivation is
+   deliberately cheap and is only safe for a full-entropy key. Argon2id is the
+   passphrase path, and a shorter key is accepted there by design."
+  (define (check-one name key)
+    (unless (and (string? key) (> (string-length key) 0))
+      (error (format #f "~a: the ~a must be a non-empty string." what name)))
+    (when (and (not (eq? (kdf-name kdf) 'argon2id))
+               (< (key-byte-length key) minimum-symmetric-key-bytes))
+      (error
+       (format #f
+               "~a: the ~a is ~a bytes; under PBKDF2 it must be at least ~a random bytes. Use #:kdf 'argon2id for a passphrase."
+               what name (key-byte-length key)
+               minimum-symmetric-key-bytes))))
+  (check-one "encryption-key" encryption-key)
+  (check-one "signing-key" signing-key)
+  (when (string=? encryption-key signing-key)
+    (error
+     (format #f
+             "~a: the encryption-key and the signing-key must be different; one secret for both layers is one secret to steal."
+             what))))
+
 ;; ====== BWK5-SYM: suite 0x01 ======
 ;;
 ;; Suite 0x01 is the existing symmetric pipeline with a suite byte in front and
@@ -473,6 +515,7 @@ on every field, and returning either #t or #f representing validity status."
     (error "bwk5-sym-seal: The 'encryption-key' was not found."))
   (unless signing-key
     (error "bwk5-sym-seal: The 'signing-key' was not found."))
+  (check-symmetric-key-pair "bwk5-sym-seal" encryption-key signing-key kdf)
   (unless (valid-key-id? key-id)
     (error
      "bwk5-sym-seal: The 'key-id' must be a non-empty label without dots or whitespace."))
