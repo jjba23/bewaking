@@ -306,7 +306,9 @@ deliberate:
   again. An entry is keyed on a SHA-256 of the derivation's inputs, is never
   shared for different inputs, and is overwritten with zeros when it is evicted
   or when ~clear-kdf-cache!~ is called; ~kdf-cache-statistics~ reports the size
-  and the hit count. Call ~clear-kdf-cache!~ when you retire a key. The cache
+  and the hit count. Call ~clear-kdf-cache!~ when you retire a key, and when no
+  thread or fiber is opening a token: the cache is not locked, so a clear beside
+  a derivation can hand that derivation an entry it is about to zero. The cache
   holds derived keys, never the keys themselves, and a process that is already
   holding both master keys in Guile strings does not become more exposed by it.
 - The keys, the plaintext and every derived key are ordinary Guile values while

@@ -157,11 +157,14 @@ inputs: the KDF, its parameters, the salt, the key and the length. A hit returns
 exactly the bytes the derivation would, and the second open of one token skips
 its PBKDF2 or Argon2id work entirely. The cache is bounded, an evicted entry is
 overwritten with zeros, and ~clear-kdf-cache!~ drops and zeroes all of them.
-~kdf-cache-statistics~ reports ~capacity~, ~entries~, ~hits~ and ~misses~. The
-password module does not use this cache: a stored hash is verified once, and
-keeping a password-derived key in a process-wide table is not a trade worth
-making. See [[file:security.org::#keep-them-secret-and-distinct][Keep them
-secret and distinct]].
+~kdf-cache-statistics~ reports ~capacity~, ~entries~, ~hits~ and ~misses~. It is
+a single-writer cache: it is not locked, so call ~clear-kdf-cache!~ when no
+thread or fiber is opening a token, because a clear beside a derivation can hand
+that derivation an entry it is about to zero. The password module does not use
+this cache: a stored hash is verified once, and keeping a password-derived key
+in a process-wide table is not a trade worth making. See
+[[file:security.org::#keep-them-secret-and-distinct][Keep them secret and
+distinct]].
 
 #+begin_src scheme
 (use-modules (bewaking crypto))
