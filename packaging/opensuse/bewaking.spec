@@ -13,7 +13,7 @@
 %global debug_package %{nil}
 
 Name:           bewaking
-Version:        3.0.0
+Version:        3.0.1
 Release:        0
 Summary:        Authentication and authorization library for Guile Scheme
 License:        MIT
@@ -88,6 +88,8 @@ sed -i 's|"$here/src"|"%{_datadir}/guile/site/3.0"|' %{buildroot}%{_bindir}/bewa
 %{_libdir}/guile/3.0/site-ccache/bewaking
 
 %changelog
+* Sun Dec 13 2026 Josep Bigorra <jjbigorra@gmail.com> - 3.0.1
+- The derivation cache now names the key's length in its index, so bytes moved across the key/salt boundary can never make two derivations share one entry; no wire byte changes. The cache suite no longer clears the process-wide cache beside another fiber, the single-writer rule the documentation states, which removes a flaky release-gate run. The envelope format, the key rules, the nonce rule and the 64 MiB Argon2id ceiling are unchanged from 3.0.0, so 3.0.0 and 3.0.1 read each other's data.
 * Sun Dec 13 2026 Josep Bigorra <jjbigorra@gmail.com> - 3.0.0
 - Sealing enforces the key rules the specification states: a key under 32 bytes under PBKDF2, or one key used for both layers, is refused, and the AES-256-GCM primitive refuses a nonce that is not 12 bytes; opening stays permissive for data sealed before the rule. The default inbound Argon2id ceiling drops from 256 MiB to 64 MiB, the cost a default sealer pays, so a deployment that seals a stronger cost must raise the reader's ceiling with --max-kdf-memory-kib or #:max-kdf-memory-kib. A bounded, zeroing derived-key cache makes a repeated token open skip its key derivation: 4.7 ms to 0.04 ms at 0 B, and 7.7 ms to 0.11 ms with 8 MiB Argon2id; clear-kdf-cache! drops it and kdf-cache-statistics reports it. Sealing still draws a fresh salt and produces the same bytes.
 * Fri Dec 11 2026 Josep Bigorra <jjbigorra@gmail.com> - 2.3.1
