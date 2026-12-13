@@ -1125,13 +1125,17 @@
                  (assert-true (integer? (assoc-ref statistics 'misses))
                               #:name "misses are counted")))
          (test "the cache does not change the bytes a seal produces"
-               (clear-kdf-cache!)
+               ;; A fixed salt and nonce make the payload a reference value.
+               ;; The cache is process-wide and the suites run concurrently, so
+               ;; this deliberately does not clear it: `clear-kdf-cache!' is a
+               ;; single-writer operation, and calling it while another fiber
+               ;; derives is what the cache's documentation says not to do.
                (assert-equal #:expect gcm-pbkdf2-payload
                              #:got (sealed-authenticated-payload 'pbkdf2)
-                             #:name "a cold cache seals the reference payload")
+                             #:name "a seal with the reference salt and nonce")
                (assert-equal #:expect gcm-pbkdf2-payload
                              #:got (sealed-authenticated-payload 'pbkdf2)
-                             #:name "a warm cache seals the same bytes"))))
+                             #:name "a repeated seal produces the same bytes"))))
 
 
 (define constant-time-suite
